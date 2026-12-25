@@ -680,16 +680,12 @@ public class MainActivity extends Activity {
                     final String fver = ver;
                     boolean newer = compareVersion(ver, ownVersionName()) > 0;
                     if (newer && apkUrl != null && !apkUrl.isEmpty()) {
-                        if (silent && prefs.getInt("appNotifiedCode", 0) == ver.hashCode()) return;
-                        prefs.edit().putInt("appNotifiedCode", fver.hashCode()).apply();
-                        StringBuilder b = new StringBuilder();
-                        b.append("当前版本：v").append(ownVersionName()).append("\n");
-                        b.append("最新版本：v").append(ver).append("\n");
-                        if (!notes.isEmpty()) b.append("\n更新内容：\n").append(notes).append("\n");
-                        b.append("\n点击「立即更新」，下载完成后会自动弹出安装（覆盖安装即可，数据不会丢失）。");
-                        showSimpleDialog("发现软件新版本", b.toString(), "立即更新", new Runnable() {
-                            @Override public void run() { downloadAppUpdate(apkUrl); }
-                        });
+                        if (silent) {
+                            if (fver.equals(prefs.getString("appSkippedVersion", ""))) return;
+                            if (prefs.getInt("appNotifiedCode", 0) == fver.hashCode()) return;
+                            prefs.edit().putInt("appNotifiedCode", fver.hashCode()).apply();
+                        }
+                        showAppUpdateDialog(fver, notes, apkUrl);
                     } else if (newer) {
                         if (silent) return;
                         showSimpleDialog("发现软件新版本", "最新版本 v" + fver + " 还没有上传 APK 附件，请前往发布页手动下载。", "打开发布页", new Runnable() {
@@ -2040,16 +2036,23 @@ public class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = dp(2);
-        addQuickLink(row, "检查更新", new View.OnClickListener() {
+        addQuickLink(row, "检查游戏更新", new View.OnClickListener() {
             @Override public void onClick(View v) { checkUpdate(); }
         });
         addQuickLink(row, "查看公告", new View.OnClickListener() {
             @Override public void onClick(View v) { showAnnouncement(); }
         });
-        addQuickLink(row, "官方 QQ 群", new View.OnClickListener() {
+        card.addView(row, rlp);
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        addQuickLink(row2, "官方 QQ 群", new View.OnClickListener() {
             @Override public void onClick(View v) { openQqDialog(); }
         });
-        card.addView(row, rlp);
+        addQuickLink(row2, "检查软件更新", new View.OnClickListener() {
+            @Override public void onClick(View v) { checkAppUpdate(false); }
+        });
+        card.addView(row2, r2lp);
         return card;
     }
 
@@ -2535,65 +2538,6 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dlp.topMargin = dp(10);
         box.addView(d, dlp);
-        ScrollView csv = new ScrollView(this);
-        csv.setVerticalScrollBarEnabled(false);
-        LinearLayout clist = new LinearLayout(this);
-        clist.setOrientation(LinearLayout.VERTICAL);
-        clist.setPadding(0, dp(6), 0, 0);
-        csv.addView(clist, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams cvlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170));
-        cvlp.topMargin = dp(10);
-        box.addView(csv, cvlp);
-        File packsDir = new File(getCacheDir(), "packs");
-        File[] pfs = packsDir.listFiles();
-        if (pfs != null) {
-            java.util.Arrays.sort(pfs, new java.util.Comparator<File>() {
-                @Override public int compare(File a, File b) { return Long.compare(dirSize(b), dirSize(a)); }
-            });
-            for (final File pf : pfs) {
-                if (!pf.isDirectory()) continue;
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(0, dp(6), 0, dp(6));
-                LinearLayout tx = new LinearLayout(this);
-                tx.setOrientation(LinearLayout.VERTICAL);
-                TextView nm = new TextView(this);
-                String pname = pf.getName().startsWith("import_") ? "外部导入" : pf.getName();
-                nm.setText(pname);
-                nm.setTextColor(INK); nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f); nm.setTypeface(sansBold());
-                nm.setMaxLines(1); nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                tx.addView(nm);
-                long szb = dirSize(pf);
-                int gc = AutoImporter.listGlbs(pf).size();
-                TextView sm = new TextView(this);
-                sm.setText(gc + " 个模型 · " + (szb >= 1048576 ? String.format("%.1f MB", szb / 1048576f) : (Math.max(1, szb / 1024) + " KB")));
-                sm.setTextColor(SUB); sm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-                tx.addView(sm);
-                row.addView(tx, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                final java.util.List<File> gs = AutoImporter.listGlbs(pf);
-                if (!gs.isEmpty()) {
-                    TextView op = glassChip("打开", false, new View.OnClickListener() {
-                        @Override public void onClick(View v) { openWithOtherApp(gs.get(0)); }
-                    });
-                    row.addView(op);
-                }
-                TextView del = glassChip("删除", false, new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        AutoImporter.deleteRec(pf);
-                        dlg.dismiss();
-                        toast("已删除该缓存包");
-                        String tab = activeTab; buildUi(); showTab(tab);
-                        openModelCacheDialog();
-                    }
-                });
-                del.setTextColor(RED);
-                LinearLayout.LayoutParams dlp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                dlp2.leftMargin = dp(6);
-                row.addView(del, dlp2);
-                clist.addView(row);
-            }
-        }
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2627,6 +2571,112 @@ public class MainActivity extends Activity {
         if (w2 != null) {
             WindowManager.LayoutParams lp = w2.getAttributes();
             lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.86f);
+            w2.setAttributes(lp);
+        }
+    }
+
+    /** 软件更新弹窗：立即更新 / 稍后更新 / 跳过此版本。 */
+    private void showAppUpdateDialog(final String ver, final String notes, final String apkUrl) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(22), dp(22), dp(18));
+        box.setBackground(glassBg(20));
+
+        TextView t = new TextView(this);
+        t.setText("发现软件新版本");
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21); t.setTypeface(sansBlack());
+        box.addView(t);
+
+        TextView verTv = new TextView(this);
+        verTv.setText("当前版本 v" + ownVersionName() + "　→　最新版本 v" + ver);
+        verTv.setTextColor(SUB); verTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.topMargin = dp(8);
+        box.addView(verTv, vlp);
+
+        String body = notes == null ? "" : notes.trim();
+        if (!body.isEmpty()) {
+            TextView lbl = new TextView(this);
+            lbl.setText("更新内容");
+            lbl.setTextColor(INK); lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f); lbl.setTypeface(sansMedium());
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            llp.topMargin = dp(14);
+            box.addView(lbl, llp);
+
+            int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.34f);
+            int minH = (int) (getResources().getDisplayMetrics().heightPixels * 0.08f);
+            ScrollView sv = new ScrollView(this);
+            sv.setVerticalScrollBarEnabled(false);
+            TextView d = new TextView(this);
+            d.setText(body);
+            d.setTextColor(TXT_BODY); d.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            d.setLineSpacing(dp(4), 1.04f);
+            d.setTextIsSelectable(true);
+            sv.addView(d, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH);
+            slp.topMargin = dp(6);
+            box.addView(sv, slp);
+        }
+
+        TextView update = new TextView(this);
+        update.setText("立即更新");
+        update.setTextColor(Color.WHITE);
+        update.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        update.setTypeface(sansBold());
+        update.setGravity(Gravity.CENTER);
+        update.setPadding(dp(14), dp(13), dp(14), dp(13));
+        update.setBackground(pressable(accentPill(20)));
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulp.topMargin = dp(16);
+        update.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); downloadAppUpdate(apkUrl); }
+        });
+        box.addView(update, ulp);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(10);
+
+        TextView later = glassChip("稍后更新", false, null);
+        later.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        later.setGravity(Gravity.CENTER);
+        later.setPadding(dp(12), dp(11), dp(12), dp(11));
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        later.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                dlg.dismiss();
+                toast("已选择稍后更新，下次启动或手动检查时会再提醒");
+            }
+        });
+        row.addView(later, lp1);
+
+        TextView skip = glassChip("跳过此版本", false, null);
+        skip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        skip.setGravity(Gravity.CENTER);
+        skip.setPadding(dp(12), dp(11), dp(12), dp(11));
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp2.leftMargin = dp(10);
+        skip.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.edit().putString("appSkippedVersion", ver).apply();
+                dlg.dismiss();
+                toast("已跳过 v" + ver + "，可在首页「检查软件更新」重新查看");
+            }
+        });
+        row.addView(skip, lp2);
+        box.addView(row, rlp);
+
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) dw.setBackgroundDrawable(new ColorDrawable(0));
+        dlg.show();
+        Window w2 = dlg.getWindow();
+        if (w2 != null) {
+            WindowManager.LayoutParams lp = w2.getAttributes();
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.90f);
             w2.setAttributes(lp);
         }
     }

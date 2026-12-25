@@ -319,4 +319,225 @@ public class AutoImporter {
         }
         f.delete();
     }
+
+    // ==================== 导入前检查 ====================
+    public static class Inspection {
+        public boolean hasError = false;
+        public boolean hasWarn = false;
+        public int errors = 0, warns = 0, passed = 0;
+        public StringBuilder detail = new StringBuilder();
+        public void err(String m) { hasError = true; errors++; detail.append("✕ 错误：").append(m).append("\n"); }
+        public void warn(String m) { hasWarn = true; warns++; detail.append("! 警告：").append(m).append("\n"); }
+        public void ok(String m) { passed++; detail.append("✓ ").append(m).append("\n"); }
+        public String summary() {
+            String head = errors > 0 ? ("未通过：" + errors + " 个错误" + (warns > 0 ? "，" + warns + " 个警告" : ""))
+                    : (warns > 0 ? ("通过（有 " + warns + " 个警告）") : "检查通过");
+            return head + "\n\n" + detail;
+        }
+    }
+
+    public static String readTextPublic(File f) throws IOException { return readText(f); }
+
+    private static String readText(File f) throws IOException {
+        FileInputStream in = new FileInputStream(f);
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192]; int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        } finally { try { in.close(); } catch (Exception ignored) { } }
+    }
+
+    private static org.json.JSONObject readJson(File f, Inspection ins, String label) {
+        if (!f.isFile()) return null;
+        try {
+            String txt = readText(f);
+            if (txt.startsWith("\uFEFF")) txt = txt.substring(1);
+            return new org.json.JSONObject(txt);
+        } catch (Exception e) {
+            ins.err(label + " JSON 解析失败：" + (e.getMessage() == null ? "格式错误" : e.getMessage()) + "（检查中文标点、多余逗号或注释）");
+            return null;
+        }
+    }
+
+    /** 导入前对解包目录做格式与规则检查，不修改任何文件。 */
+    public static Inspection inspectPack(File root) {
+        Inspection ins = new Inspection();
+        if (root == null || !root.isDirectory()) { ins.err("资产包内容为空或解压失败"); return ins; }
+        long totalSize = 0;
+        File[] all = root.listFiles();
+        if (all != null) for (File f : all) totalSize += dirSizeOf(f);
+        if (totalSize > 30L * 1024 * 1024) ins.warn("包体积 " + (totalSize / 1048576) + " MB，超过 30 MB 上限，可能被官网退回");
+
+        File packFile = new File(root, "pack.json");
+        File buildingsFile = new File(root, "buildings.json");
+        File roadsFile = new File(root, "roads.json");
+        File tuningFile = new File(root, "tuning.json");
+        File templatesDir = new File(root, "templates");
+        File modelsDir = new File(root, "models");
+        if (!packFile.isFile() && !buildingsFile.isFile() && !roadsFile.isFile() && !tuningFile.isFile()
+                && !(templatesDir.isDirectory() && templatesDir.listFiles() != null && templatesDir.listFiles().length > 0)) {
+            ins.err("没有找到 pack.json / buildings.json / roads.json / tuning.json / templates，无法导入");
+            return ins;
+        }
+
+        String packId = root.getName();
+        if (packFile.isFile()) {
+            org.json.JSONObject pj = readJson(packFile, ins, "pack.json");
+            if (pj != null) {
+                String id = pj.optString("id", "");
+                if (id.isEmpty()) ins.err("pack.json 缺少 id");
+                else if (!id.matches("[a-z0-9_.\\-]{2,64}")) ins.err("pack.json 的 id 只能使用小写字母、数字、_ - .");
+                else if (!id.equals(packId)) ins.err("文件夹名「" + packId + "」与 pack.json 的 id「" + id + "」不一致");
+                else { packId = id; ins.ok("包 id：" + id); }
+                if (pj.optString("name", "").isEmpty()) ins.warn("pack.json 没有填写 name（作品名称）");
+                if (pj.optString("author", "").isEmpty()) ins.warn("pack.json 没有填写 author（作者）");
+            }
+        } else {
+            ins.warn("没有 pack.json，将使用文件夹名作为包 id：" + packId);
+        }
+
+        if (buildingsFile.isFile()) {
+            org.json.JSONObject bj = readJson(buildingsFile, ins, "buildings.json");
+            if (bj != null) {
+                String bid = bj.optString("id", "");
+                if (!bid.equals(packId)) ins.warn("buildings.json 的 id（" + bid + "）与包 id（" + packId + "）不一致");
+                org.json.JSONArray arr = bj.optJSONArray("buildings");
+                if (arr == null) ins.err("buildings.json 缺少 buildings 数组");
+                else {
+                    ins.ok("buildings.json：" + arr.length() + " 种建筑");
+                    for (int i = 0; i < arr.length(); i++) {
+                        org.json.JSONObject b = arr.optJSONObject(i);
+                        if (b == null) continue;
+                        String name = b.optString("name", "#" + (i + 1));
+                        String sid = b.optString("id", "");
+                        if (!sid.startsWith(packId + ".")) ins.err("建筑「" + name + "」的 id 必须以「" + packId + ".」开头");
+                        org.json.JSONArray fps = b.optJSONArray("footprints");
+                        if (fps != null) {
+                            for (int j = 0; j < fps.length(); j++) {
+                                org.json.JSONObject fp = fps.optJSONObject(j);
+                                if (fp == null) continue;
+                                int w = fp.optInt("width", 0), dp = fp.optInt("depth", 0);
+                                if (w < 1 || w > 12 || dp < 1 || dp > 8) ins.err("建筑「" + name + "」占地 " + w + "×" + dp + " 超出范围（宽 1–12、深 1–8 格）");
+                            }
+                        }
+                        float h1 = (float) b.optDouble("heightL1", 0), h5 = (float) b.optDouble("heightL5", 0);
+                        if (h1 < 3 || h1 > 400 || h5 < 3 || h5 > 400) ins.warn("建筑「" + name + "」高度建议在 3–400 米之间（当前 " + h1 + " / " + h5 + "）");
+                        if (h5 > 0 && h1 > 0 && h5 < h1) ins.err("建筑「" + name + "」的 heightL5 不能小于 heightL1");
+                        if (b.has("jobsPerPlot")) {
+                            int jp = b.optInt("jobsPerPlot", 0);
+                            if (jp < 0 || jp > 20) ins.err("建筑「" + name + "」的 jobsPerPlot 需在 0–20 之间");
+                        }
+                        String model = b.optString("model", "");
+                        if (!model.isEmpty()) {
+                            File mf = new File(root, model);
+                            if (!mf.isFile() || !mf.getName().toLowerCase().endsWith(".glb")) {
+                                ins.err("建筑「" + name + "」引用的模型不存在或不是 .glb：" + model);
+                            } else {
+                                if (mf.length() > 4L * 1024 * 1024) ins.warn("模型 " + model + " 超过 4 MB，可能被官网退回");
+                                try {
+                                    byte[] head = new byte[4];
+                                    FileInputStream fin = new FileInputStream(mf);
+                                    int n = fin.read(head); fin.close();
+                                    if (n < 4 || head[0] != 'g' || head[1] != 'l' || head[2] != 'T' || head[3] != 'F')
+                                        ins.err("模型 " + model + " 不是有效的 glTF 2.0 二进制 .glb（文件头不正确）");
+                                } catch (Exception e) { ins.warn("模型 " + model + " 无法读取文件头"); }
+                            }
+                        }
+                        String[] lods = {"modelLod1", "modelLod2"};
+                        int lodCount = 0;
+                        for (String k : lods) if (b.has(k)) lodCount++;
+                        if (lodCount > 1) ins.warn("建筑「" + name + "」modelLods 最多 2 个，请检查");
+                        int ml = b.optInt("modelLevel", 0);
+                        if (ml != 0 && (ml < 1 || ml > 5)) ins.err("建筑「" + name + "」的 modelLevel 需在 1–5 之间");
+                    }
+                }
+            }
+        }
+
+        if (roadsFile.isFile()) {
+            org.json.JSONObject rj = readJson(roadsFile, ins, "roads.json");
+            if (rj != null) {
+                String rid = rj.optString("id", "");
+                if (!rid.equals(packId)) ins.warn("roads.json 的 id（" + rid + "）与包 id（" + packId + "）不一致");
+                org.json.JSONArray arr = rj.optJSONArray("roads");
+                if (arr == null) ins.err("roads.json 缺少 roads 数组");
+                else {
+                    ins.ok("roads.json：" + arr.length() + " 种道路");
+                    for (int i = 0; i < arr.length(); i++) {
+                        org.json.JSONObject r = arr.optJSONObject(i);
+                        if (r == null) continue;
+                        String name = r.optString("name", "#" + (i + 1));
+                        String sid = r.optString("id", "");
+                        if (!sid.startsWith(packId + ".")) ins.err("道路「" + name + "」的 id 必须以「" + packId + ".」开头");
+                        int lf = r.optInt("lanesForward", 1), lb = r.optInt("lanesBackward", 1);
+                        if (lf < 1 || lf > 6) ins.err("道路「" + name + "」的 lanesForward 需为 1–6");
+                        if (lb < 0 || lb > 6) ins.err("道路「" + name + "」的 lanesBackward 需为 0–6（0 为单行道）");
+                        double mw = r.optDouble("median", 0);
+                        if (mw < 0 || mw > 12) ins.err("道路「" + name + "」的 median 需为 0–12 米");
+                        if (lb == 0 && mw > 0) ins.err("道路「" + name + "」是单行道，median 必须为 0");
+                        double lvw = r.optDouble("laneWidth", 3.5);
+                        if (lvw < 2.5 || lvw > 5) ins.warn("道路「" + name + "」的 laneWidth 建议 2.5–5 米");
+                        double sw = r.optDouble("sidewalk", 0);
+                        if (!(sw == 0 || (sw >= 1 && sw <= 8))) ins.warn("道路「" + name + "」的 sidewalk 应为 0 或 1–8 米");
+                        double sp = r.optDouble("speedKmh", 50);
+                        if (sp < 10 || sp > 160) ins.warn("道路「" + name + "」的 speedKmh 建议 10–160");
+                    }
+                }
+            }
+        }
+
+        if (tuningFile.isFile()) {
+            org.json.JSONObject tj = readJson(tuningFile, ins, "tuning.json");
+            if (tj != null) {
+                String tid = tj.optString("id", "");
+                if (!tid.equals(packId)) ins.warn("tuning.json 的 id（" + tid + "）与包 id（" + packId + "）不一致");
+                org.json.JSONObject nums = tj.optJSONObject("numbers");
+                if (nums == null) ins.warn("tuning.json 里没有 numbers 对象，数值不会生效");
+                else {
+                    ins.ok("tuning.json：修改 " + nums.length() + " 项数值（需游戏 1.0.3+，重启生效）");
+                    java.util.Iterator<String> it = nums.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        double v = nums.optDouble(k, Double.NaN);
+                        double min = -1, max = -1;
+                        if ("traffic.speed_scale".equals(k)) { min = 0.6; max = 1.4; }
+                        else if ("economy.build_cost_scale".equals(k)) { min = 0.25; max = 4; }
+                        else if ("services.capacity_scale".equals(k)) { min = 0.5; max = 2; }
+                        else if ("services.range_scale".equals(k)) { min = 0.5; max = 2; }
+                        else if ("traffic.headway_scale".equals(k)) { min = 0.6; max = 1.6; }
+                        else if ("traffic.acceleration_scale".equals(k)) { min = 0.6; max = 1.6; }
+                        else { ins.warn("tuning.json 里有未知数值项：" + k); continue; }
+                        if (Double.isNaN(v) || v < min || v > max) ins.err("数值 " + k + " 超出范围（" + min + "–" + max + "）");
+                    }
+                }
+            }
+        }
+
+        if (modelsDir.isDirectory()) {
+            List<File> glbs = listGlbs(root);
+            int bad = 0;
+            for (File g : glbs) {
+                if (g.getName().toLowerCase().endsWith(".glb")) {
+                    try {
+                        byte[] head = new byte[4];
+                        FileInputStream fin = new FileInputStream(g);
+                        int n = fin.read(head); fin.close();
+                        if (n < 4 || head[0] != 'g' || head[1] != 'l' || head[2] != 'T' || head[3] != 'F') bad++;
+                    } catch (Exception ignored) { bad++; }
+                }
+            }
+            if (bad > 0) ins.err("有 " + bad + " 个模型不是有效的 glTF 2.0 二进制 .glb");
+            else if (!glbs.isEmpty()) ins.ok("模型文件：" + glbs.size() + " 个 .glb，文件头均正常");
+        }
+        return ins;
+    }
+
+    private static long dirSizeOf(File f) {
+        if (f == null) return 0;
+        if (f.isFile()) return f.length();
+        long n = 0; File[] fs = f.listFiles();
+        if (fs != null) for (File x : fs) n += dirSizeOf(x);
+        return n;
+    }
 }

@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
     private Dialog modelDialog = null;
     private ModelView localModelView = null;
     private boolean appCheckedThisSession = false;
+    private int appUpdatePromptedSession = 0;
     private String pendingAppUpdateUrl = null;
     private Runnable pendingMediaAction = null;
     private Runnable pendingInstallAction = null;
@@ -219,6 +220,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        installCrashLogger();
         prefs = getSharedPreferences("workshop_app", MODE_PRIVATE);
         glass = prefs.getBoolean("glass", true);
         themeIdx = prefs.getInt("theme", 0);
@@ -255,8 +257,78 @@ public class MainActivity extends Activity {
         }
         handleExternalIntent(getIntent());
         handleShortcutIntent(getIntent());
+        final boolean hadLastRun = prefs.contains("lastRunVersionCode");
+        final int lastRunCode = prefs.getInt("lastRunVersionCode", 0);
+        prefs.edit().putInt("lastRunVersionCode", ownVersionCode()).apply();
+        if (hadLastRun && lastRunCode != ownVersionCode()) {
+            ui.postDelayed(new Runnable() { @Override public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                showSimpleDialog("已更新到 v" + ownVersionName(), whatsNewText() + "\n\n感谢使用都会工坊，本次更新已完成，数据不会丢失。", "知道了", null);
+            } }, 500);
+        }
         if (!gameAutoChecked) { gameAutoChecked = true; ui.postDelayed(new Runnable() { @Override public void run() { autoCheckGameUpdate(); } }, 900); }
         if (!appCheckedThisSession) { appCheckedThisSession = true; ui.postDelayed(new Runnable() { @Override public void run() { checkAppUpdate(true); } }, 1600); }
+        registerPackageReceiver();
+    }
+
+    /** 各版本「更新后首次进入」展示的新内容。 */
+    private String whatsNewText() {
+        String v = ownVersionName();
+        String out = "";
+        if (v.startsWith("1.0.4")) {
+            out = "【1.0.4 新内容】\n"
+                    + "· 导入前自动检查：包 id、建筑/道路 id、占地、高度、模型文件、数值范围，有错误会阻止导入\n"
+                    + "· 下载管理增强：进度条、百分比、取消、失败重试、删除已下载文件\n"
+                    + "· 新增崩溃日志：闪退后重新打开可查看并复制上次异常信息（仅存本机）\n"
+                    + "· 更新软件后首次进入会显示本次更新内容\n"
+                    + "· 修复自动检查更新弹窗偶不出现的问题：未跳过的版本每次启动都会提醒\n"
+                    + "· 在软件内下载并更新游戏后，自动删除已安装的安装包";
+        } else if (v.startsWith("1.0.3")) {
+            out = "【1.0.3 新内容】\n· 软件更新弹窗改版：立即更新 / 稍后更新 / 跳过此版本\n· 修复更新弹窗被撑长、没有下载按钮的问题\n· 首页快捷面板新增「检查软件更新」入口";
+        } else if (v.startsWith("1.0.2")) {
+            out = "【1.0.2 新内容】\n· 工坊指南按官网教程重写并大幅完善，新增 tuning.json 示例与 4 条 AI 提示词\n· 界面升级：分组标题、菜单卡片、城市与工坊卡片、底部导航选中样式";
+        } else if (v.startsWith("1.0.1")) {
+            out = "【1.0.1 新内容】\n· 软件更新改为读取 GitHub Releases\n· 修复授权管理闪退";
+        } else {
+            out = "当前版本：v" + ownVersionName() + "，" + CHANGELOG_TEXT;
+        }
+        return out;
+    }
+
+    // ---------------- 安装完成自动清理安装包 ----------------
+    private android.content.BroadcastReceiver pkgReceiver = null;
+    private void registerPackageReceiver() {
+        if (pkgReceiver != null) return;
+        pkgReceiver = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent == null || intent.getData() == null) return;
+                String pkg = intent.getData().getSchemeSpecificPart();
+                String action = intent.getAction();
+                if (!Intent.ACTION_PACKAGE_ADDED.equals(action) && !Intent.ACTION_PACKAGE_REPLACED.equals(action)) return;
+                try {
+                    DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                    if (dm == null) return;
+                    if (AutoImporter.GAME_PKG.equals(pkg)) {
+                        long id = prefs.getLong("gameDlId", -1L);
+                        long id2 = prefs.getLong("lastInstallDlId", -1L);
+                        if (id > 0) { dm.remove(id); prefs.edit().remove("gameDlId").apply(); }
+                        if (id2 > 0) { dm.remove(id2); prefs.edit().remove("lastInstallDlId").apply(); }
+                        toast("游戏已更新，安装包已自动删除");
+                    } else if (getPackageName().equals(pkg)) {
+                        long id = prefs.getLong("appDlId", -1L);
+                        if (id > 0) { dm.remove(id); prefs.edit().remove("appDlId").apply(); }
+                    }
+                } catch (Exception ignored) { }
+            }
+        };
+        IntentFilter f = new IntentFilter();
+        f.addAction(Intent.ACTION_PACKAGE_ADDED);
+        f.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        f.addDataScheme("package");
+        try {
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(pkgReceiver, f, Context.RECEIVER_EXPORTED);
+            else registerReceiver(pkgReceiver, f);
+        } catch (Exception ignored) { }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -682,8 +754,8 @@ public class MainActivity extends Activity {
                     if (newer && apkUrl != null && !apkUrl.isEmpty()) {
                         if (silent) {
                             if (fver.equals(prefs.getString("appSkippedVersion", ""))) return;
-                            if (prefs.getInt("appNotifiedCode", 0) == fver.hashCode()) return;
-                            prefs.edit().putInt("appNotifiedCode", fver.hashCode()).apply();
+                            if (appUpdatePromptedSession == fver.hashCode()) return;
+                            appUpdatePromptedSession = fver.hashCode();
                         }
                         showAppUpdateDialog(fver, notes, apkUrl);
                     } else if (newer) {
@@ -2120,8 +2192,9 @@ public class MainActivity extends Activity {
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "metropolis_" + ver + ".apk");
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm != null) {
-                dm.enqueue(req);
-                toast("开始下载大都会 v" + ver);
+                long dlId = dm.enqueue(req);
+                prefs.edit().putLong("gameDlId", dlId).apply();
+                toast("开始下载大都会 v" + ver + "，安装完成后安装包会自动删除");
             }
         } catch (Exception e) {
             toast("下载失败，请稍后重试");
@@ -3808,6 +3881,9 @@ public class MainActivity extends Activity {
                 toast("已刷新首页与工坊");
             }
         }));
+        g2.add(makeGridCard("崩溃日志", crashLogSummary(), new View.OnClickListener() {
+            @Override public void onClick(View v) { openCrashLogDialog(); }
+        }));
         addMenuGrid(wrap, g2);
 
         // 授权与隐私
@@ -4573,16 +4649,124 @@ public class MainActivity extends Activity {
     private void doAutoImport(final Parsers.Detail d) {
         importing = true;
         final TextView btn = detailDlBtn;
-        if (btn != null) { btn.setAlpha(0.75f); btn.setText("正在下载并导入…"); }
-        final AutoImporter.ImportResult[] res = new AutoImporter.ImportResult[1];
+        if (btn != null) { btn.setAlpha(0.75f); btn.setText("正在下载并检查…"); }
+        final AutoImporter.Inspection[] insRef = new AutoImporter.Inspection[1];
+        final AutoImporter.Pack[] packRef = new AutoImporter.Pack[1];
         runBg(new Runnable() {
             @Override public void run() {
                 try {
                     AutoImporter.Pack p = AutoImporter.ensurePack(MainActivity.this, d.id, d.downloadUrl, true);
-                    res[0] = AutoImporter.importToGame(p, d.packageId);
+                    packRef[0] = p;
+                    insRef[0] = AutoImporter.inspectPack(p.packRoot);
                 } catch (IOException e) {
                     throw new RuntimeException(e.getMessage());
                 }
+            }
+        }, new Runnable() {
+            @Override public void run() {
+                final AutoImporter.Inspection ins = insRef[0];
+                final AutoImporter.Pack p = packRef[0];
+                if (ins == null || p == null) {
+                    importing = false;
+                    if (btn != null) { btn.setAlpha(1f); btn.setText("一键导入游戏"); }
+                    showSimpleDialog("一键导入失败", "下载或解压资产包时出错，请检查网络后重试。", "重试", new Runnable() {
+                        @Override public void run() { doAutoImport(d); }
+                    });
+                    return;
+                }
+                if (ins.hasError) {
+                    importing = false;
+                    if (btn != null) { btn.setAlpha(1f); btn.setText("一键导入游戏"); }
+                    showSimpleDialog("导入前检查未通过", ins.summary() + "\n已阻止导入，请按上面提示修改资产包后重试。", "仅存 ZIP", new Runnable() {
+                        @Override public void run() { startDownload(d); }
+                    });
+                    return;
+                }
+                if (ins.hasWarn) {
+                    confirmImportWarnings(ins.summary(), new Runnable() {
+                        @Override public void run() { doImportPack(d, p, btn); }
+                    }, new Runnable() {
+                        @Override public void run() {
+                            importing = false;
+                            if (btn != null) { btn.setAlpha(1f); btn.setText("一键导入游戏"); }
+                        }
+                    });
+                    return;
+                }
+                doImportPack(d, p, btn);
+            }
+        }, new Runnable() {
+            @Override public void run() {
+                importing = false;
+                if (btn != null) { btn.setAlpha(1f); btn.setText("一键导入游戏"); }
+                showSimpleDialog("一键导入失败", "下载或解压资产包时出错，请检查网络后重试。", "重试", new Runnable() {
+                    @Override public void run() { doAutoImport(d); }
+                });
+            }
+        });
+    }
+
+    /** 检查只有警告时，让用户确认是否继续导入。 */
+    private void confirmImportWarnings(String summary, final Runnable onContinue, final Runnable onCancel) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(20), dp(22), dp(16));
+        box.setBackground(glassBg(20));
+        TextView t = new TextView(this);
+        t.setText("导入前检查：有警告");
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20); t.setTypeface(sansBlack());
+        box.addView(t);
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        TextView body = new TextView(this);
+        body.setText(summary);
+        body.setTextColor(TXT_BODY); body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        body.setLineSpacing(dp(4), 1.03f);
+        sv.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (getResources().getDisplayMetrics().heightPixels * 0.32f));
+        slp.topMargin = dp(10);
+        box.addView(sv, slp);
+        TextView tip = new TextView(this);
+        tip.setText("以上只是建议项，不影响继续导入。");
+        tip.setTextColor(SUB); tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(6);
+        box.addView(tip, tlp);
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(14);
+        TextView cancel = miniBtn("取消", false);
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); if (onCancel != null) onCancel.run(); }
+        });
+        btns.addView(cancel, btnLp(0));
+        TextView go = miniBtn("仍然导入", true);
+        go.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); if (onContinue != null) onContinue.run(); }
+        });
+        btns.addView(go, btnLp(1));
+        box.addView(btns, blp);
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) dw.setBackgroundDrawable(new ColorDrawable(0));
+        dlg.show();
+        Window w2 = dlg.getWindow();
+        if (w2 != null) {
+            WindowManager.LayoutParams lp = w2.getAttributes();
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.90f);
+            w2.setAttributes(lp);
+        }
+    }
+
+    /** 检查通过后真正写入 Mods 目录。 */
+    private void doImportPack(final Parsers.Detail d, final AutoImporter.Pack p, final TextView btn) {
+        final AutoImporter.ImportResult[] res = new AutoImporter.ImportResult[1];
+        runBg(new Runnable() {
+            @Override public void run() {
+                res[0] = AutoImporter.importToGame(p, d.packageId);
             }
         }, new Runnable() {
             @Override public void run() {
@@ -4591,7 +4775,7 @@ public class MainActivity extends Activity {
                 AutoImporter.ImportResult r = res[0];
                 if (r != null && r.ok) {
                     boolean installed = isGameInstalled();
-                    showSimpleDialog("一键导入成功", r.message + "\n\n" + (installed ? "重启《大都会》后即可在游戏里使用新内容；模型也已保存在本地，可在「我的 → 本地 3D 预览」离线查看。" : "未检测到已安装的《大都会》，安装游戏后即可生效；模型已保存在本地，可离线 3D 预览。") + "\n\n目录：" + AutoImporter.modsDir().getAbsolutePath(), installed ? "打开游戏" : "完成", installed ? new Runnable() {
+                    showSimpleDialog("一键导入成功", r.message + "\n\n导入前检查已通过。" + (installed ? "重启《大都会》后即可在游戏里使用新内容；模型也已保存在本地，可在「我的 → 本地 3D 预览」离线查看。" : "未检测到已安装的《大都会》，安装游戏后即可生效；模型已保存在本地，可离线 3D 预览。") + "\n\n目录：" + AutoImporter.modsDir().getAbsolutePath(), installed ? "打开游戏" : "完成", installed ? new Runnable() {
                         @Override public void run() { launchGame(); }
                     } : null);
                 } else {
@@ -4605,8 +4789,8 @@ public class MainActivity extends Activity {
             @Override public void run() {
                 importing = false;
                 if (btn != null) { btn.setAlpha(1f); btn.setText("一键导入游戏"); }
-                showSimpleDialog("一键导入失败", "下载或解压资产包时出错，请检查网络后重试。", "重试", new Runnable() {
-                    @Override public void run() { doAutoImport(d); }
+                showSimpleDialog("一键导入失败", "写入游戏 Mods 目录时出错，请确认已开启「所有文件访问权限」后重试。", "重试", new Runnable() {
+                    @Override public void run() { doImportPack(d, p, btn); }
                 });
             }
         });
@@ -5966,7 +6150,7 @@ public class MainActivity extends Activity {
         top.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(this);
         title.setText("下载管理");
-        title.setTextColor(INK); title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19.5f); title.setTypeface(sansBlack());
+        title.setTextColor(INK); title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20); title.setTypeface(sansBlack());
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(glassChip("刷新", false, new View.OnClickListener() {
             @Override public void onClick(View v) { dlg.dismiss(); openDownloadManagerDialog(); }
@@ -5977,7 +6161,7 @@ public class MainActivity extends Activity {
         box.addView(top);
 
         TextView tip = new TextView(this);
-        tip.setText("这里列出通过本应用下载的游戏安装包、软件更新包等任务，可查看进度、安装或删除。");
+        tip.setText("列出本应用发起的下载任务：下载中显示进度，可取消；失败可重试；完成后可安装或删除文件。");
         tip.setTextColor(SUB); tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         tip.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -6003,113 +6187,139 @@ public class MainActivity extends Activity {
                 if (c != null && c.moveToFirst()) {
                     do {
                         final long id = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_ID));
-                        String titleStr = c.getString(c.getColumnIndex(DownloadManager.COLUMN_TITLE));
-                        String uriStr = c.getString(c.getColumnIndex(DownloadManager.COLUMN_URI));
-                        int st = c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS));
-                        long done = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
-                        long total = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
-                        String pubUri = null;
-                        try { pubUri = c.getString(c.getColumnIndex(DownloadManager.COLUMN_URI)); } catch (Exception ignored) { }
-                        // 只管理本应用发起的下载（标题或地址属于都会工坊 / 大都会 / metropolis / noban.ca）
-                        boolean mine = (titleStr != null && (titleStr.contains("都会工坊") || titleStr.contains("大都会"))) || (uriStr != null && uriStr.contains("noban.ca"));
+                        String titleStr = null, uriStr = null, localUri = null, mediaType = null;
+                        int st = DownloadManager.STATUS_PENDING;
+                        long done = 0, total = -1;
+                        try { titleStr = c.getString(c.getColumnIndex(DownloadManager.COLUMN_TITLE)); } catch (Exception ignored) { }
+                        try { uriStr = c.getString(c.getColumnIndex(DownloadManager.COLUMN_URI)); } catch (Exception ignored) { }
+                        try { localUri = c.getString(c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)); } catch (Exception ignored) { }
+                        try { mediaType = c.getString(c.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE)); } catch (Exception ignored) { }
+                        try { st = c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS)); } catch (Exception ignored) { }
+                        try { done = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)); } catch (Exception ignored) { }
+                        try { total = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)); } catch (Exception ignored) { }
+                        boolean mine = (titleStr != null && (titleStr.contains("都会工坊") || titleStr.contains("大都会")))
+                                || (uriStr != null && uriStr.contains("noban.ca"));
                         if (!mine) continue;
                         any = true;
                         if (titleStr == null || titleStr.trim().isEmpty()) titleStr = "下载任务 #" + id;
-                        String statusText;
-                        int statusColor = SUB;
-                        if (st == DownloadManager.STATUS_SUCCESSFUL) { statusText = "已完成 · " + fmtBytes(total) + "（已保存在下载目录 / 应用目录）"; }
-                        else if (st == DownloadManager.STATUS_RUNNING || st == DownloadManager.STATUS_PAUSED || st == DownloadManager.STATUS_PENDING) {
-                            int pct = total > 0 ? (int) Math.min(100, done * 100 / total) : -1;
-                            statusText = "下载中" + (pct >= 0 ? " " + pct + "%" : "") + " · " + fmtBytes(done) + (total > 0 ? " / " + fmtBytes(total) : "");
-                            statusColor = accent;
-                        } else { statusText = "下载失败或已取消"; statusColor = RED; }
+                        final String fTitle = titleStr, fUri = uriStr, fLocal = localUri, fType = mediaType;
 
                         LinearLayout card = new LinearLayout(this);
                         card.setOrientation(LinearLayout.VERTICAL);
-                        card.setPadding(dp(14), dp(12), dp(14), dp(10));
-                        card.setBackground(glassBg(14));
+                        card.setPadding(dp(15), dp(13), dp(15), dp(11));
+                        card.setBackground(glassBg(16));
                         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                         cardLp.bottomMargin = dp(10);
                         list.addView(card, cardLp);
 
                         TextView nm = new TextView(this);
-                        nm.setText(titleStr);
-                        nm.setTextColor(INK); nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f); nm.setTypeface(sansBold());
+                        nm.setText(fTitle);
+                        nm.setTextColor(INK); nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); nm.setTypeface(sansBold());
                         nm.setMaxLines(2); nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
                         card.addView(nm);
+
                         TextView stv = new TextView(this);
-                        stv.setText(statusText);
-                        stv.setTextColor(statusColor); stv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                        stv.setTextColor(SUB); stv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
                         LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                        stlp.topMargin = dp(4);
+                        stlp.topMargin = dp(5);
                         card.addView(stv, stlp);
+
+                        if (st == DownloadManager.STATUS_RUNNING || st == DownloadManager.STATUS_PAUSED || st == DownloadManager.STATUS_PENDING) {
+                            int pct = total > 0 ? (int) Math.min(100, done * 100 / total) : -1;
+                            stv.setTextColor(accent);
+                            stv.setText((st == DownloadManager.STATUS_PENDING ? "准备下载…" : (st == DownloadManager.STATUS_PAUSED ? "已暂停" : "下载中"))
+                                    + (pct >= 0 ? " " + pct + "%" : "") + " · " + fmtBytes(Math.max(0, done)) + (total > 0 ? " / " + fmtBytes(total) : ""));
+                            ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                            pb.setMax(100);
+                            if (pct >= 0) pb.setProgress(pct); else pb.setIndeterminate(true);
+                            pb.setProgressTintList(ColorStateList.valueOf(accent));
+                            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+                            plp.topMargin = dp(8);
+                            card.addView(pb, plp);
+                        } else if (st == DownloadManager.STATUS_SUCCESSFUL) {
+                            stv.setTextColor(SUB);
+                            stv.setText("已完成 · " + (total > 0 ? fmtBytes(total) : "文件已保存") + " · 可安装或删除");
+                        } else {
+                            stv.setTextColor(RED);
+                            stv.setText("下载失败或已取消");
+                        }
 
                         LinearLayout btns = new LinearLayout(this);
                         btns.setOrientation(LinearLayout.HORIZONTAL);
                         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                         blp.topMargin = dp(10);
+                        int first = 0;
                         if (st == DownloadManager.STATUS_SUCCESSFUL) {
-                            TextView install = new TextView(this);
-                            install.setText("安装");
-                            install.setTextColor(Color.WHITE); install.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); install.setTypeface(sansBold());
-                            install.setGravity(Gravity.CENTER); install.setPadding(0, dp(9), 0, dp(9));
-                            install.setBackground(pressable(accentPill(12)));
+                            TextView install = miniBtn("安装", true);
                             install.setOnClickListener(new View.OnClickListener() {
                                 @Override public void onClick(View v) {
                                     if (dm == null) return;
                                     Uri u = dm.getUriForDownloadedFile(id);
                                     if (u == null) { toast("文件已被删除或无法读取"); return; }
+                                    prefs.edit().putLong("lastInstallDlId", id).apply();
                                     dlg.dismiss();
                                     installApk(u);
                                 }
                             });
-                            btns.addView(install, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                            btns.addView(install, btnLp(first++));
+                            TextView del = miniBtn("删除文件", false);
+                            del.setTextColor(RED);
+                            del.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    try { if (dm != null) dm.remove(id); } catch (Exception ignored) { }
+                                    toast("已删除下载的文件与记录");
+                                    dlg.dismiss();
+                                    openDownloadManagerDialog();
+                                }
+                            });
+                            btns.addView(del, btnLp(first++));
                         } else {
-                            TextView cancel = new TextView(this);
-                            cancel.setText("取消下载");
-                            cancel.setTextColor(TXT_MUTED); cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f); cancel.setTypeface(sansMedium());
-                            cancel.setGravity(Gravity.CENTER); cancel.setPadding(0, dp(9), 0, dp(9));
-                            cancel.setBackground(pressable(glassBg(12)));
+                            TextView cancel = miniBtn("取消下载", false);
                             cancel.setOnClickListener(new View.OnClickListener() {
                                 @Override public void onClick(View v) {
-                                    if (dm != null) dm.remove(id);
+                                    try { if (dm != null) dm.remove(id); } catch (Exception ignored) { }
                                     toast("已取消并移除该下载任务");
                                     dlg.dismiss();
                                     openDownloadManagerDialog();
                                 }
                             });
-                            btns.addView(cancel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                        }
-                        TextView del = new TextView(this);
-                        del.setText("删除");
-                        del.setTextColor(RED); del.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); del.setTypeface(sansBold());
-                        del.setGravity(Gravity.CENTER); del.setPadding(0, dp(9), 0, dp(9));
-                        del.setBackground(pressable(glassBg(12)));
-                        LinearLayout.LayoutParams dlp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                        dlp2.leftMargin = dp(8);
-                        del.setOnClickListener(new View.OnClickListener() {
-                            @Override public void onClick(View v) {
-                                if (dm != null) dm.remove(id);
-                                toast("已删除该下载及其文件");
-                                dlg.dismiss();
-                                openDownloadManagerDialog();
+                            btns.addView(cancel, btnLp(first++));
+                            if (st != DownloadManager.STATUS_RUNNING && st != DownloadManager.STATUS_PENDING && fUri != null) {
+                                TextView retry = miniBtn("重试", true);
+                                retry.setOnClickListener(new View.OnClickListener() {
+                                    @Override public void onClick(View v) {
+                                        try {
+                                            if (dm == null) return;
+                                            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(fUri));
+                                            req.setTitle(fTitle);
+                                            req.setDescription("都会工坊下载（重试）");
+                                            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                                            req.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, "retry_" + System.currentTimeMillis() + ".apk");
+                                            dm.enqueue(req);
+                                            toast("已重新开始下载");
+                                            dlg.dismiss();
+                                            openDownloadManagerDialog();
+                                        } catch (Exception e) { toast("重试失败：" + e.getMessage()); }
+                                    }
+                                });
+                                btns.addView(retry, btnLp(first++));
                             }
-                        });
-                        btns.addView(del, dlp2);
+                        }
                         card.addView(btns, blp);
                     } while (c.moveToNext());
                 }
             } catch (Exception ignored) {
-            } finally { if (c != null) try { c.close(); } catch (Exception ignored) { } }
+            } finally {
+                if (c != null) try { c.close(); } catch (Exception ignored) { }
+            }
         }
-
         if (!any) {
             TextView empty = new TextView(this);
-            empty.setText("暂无下载任务。\n下载游戏安装包、历史版本或软件更新后，可在这里查看、安装或删除。");
+            empty.setText("暂无下载任务。\n\n在游戏下载、历史版本或软件更新里点下载后，任务会出现在这里。");
             empty.setTextColor(SUB); empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             empty.setGravity(Gravity.CENTER);
             empty.setLineSpacing(dp(4), 1f);
-            empty.setPadding(dp(16), dp(46), dp(16), dp(40));
+            empty.setPadding(dp(10), dp(40), dp(10), dp(40));
             list.addView(empty);
         }
 
@@ -6120,10 +6330,28 @@ public class MainActivity extends Activity {
         Window w2 = dlg.getWindow();
         if (w2 != null) {
             WindowManager.LayoutParams lp = w2.getAttributes();
-            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.93f);
-            lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.72f);
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+            lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.78f);
             w2.setAttributes(lp);
         }
+    }
+
+    private TextView miniBtn(String text, boolean primary) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(primary ? Color.WHITE : TXT_MUTED);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tv.setTypeface(primary ? sansBold() : sansMedium());
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(0, dp(9), 0, dp(9));
+        tv.setBackground(pressable(primary ? accentPill(12) : glassBg(12)));
+        return tv;
+    }
+
+    private LinearLayout.LayoutParams btnLp(int index) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (index > 0) lp.leftMargin = dp(10);
+        return lp;
     }
 
     private static String fmtBytes(long b) {
@@ -6609,6 +6837,119 @@ public class MainActivity extends Activity {
         ui.post(new Runnable() { @Override public void run() { refreshNavBackdrop(); } });
     }
 
+    // ---------------- 崩溃日志（仅保存在本机，不自动上传） ----------------
+    private static boolean crashLoggerInstalled = false;
+    private void installCrashLogger() {
+        if (crashLoggerInstalled) return;
+        crashLoggerInstalled = true;
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override public void uncaughtException(Thread th, Throwable ex) {
+                try {
+                    java.io.StringWriter sw = new java.io.StringWriter();
+                    java.io.PrintWriter pw = new java.io.PrintWriter(sw);
+                    pw.println("时间：" + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA).format(new java.util.Date()));
+                    pw.println("版本：" + ownVersionName() + " (" + ownVersionCode() + ")");
+                    pw.println("系统：Android " + android.os.Build.VERSION.RELEASE + " / " + android.os.Build.MODEL);
+                    pw.println("线程：" + th.getName());
+                    pw.println();
+                    ex.printStackTrace(pw);
+                    pw.flush();
+                    java.io.File f = new java.io.File(getFilesDir(), "last_crash.txt");
+                    java.io.FileOutputStream fo = new java.io.FileOutputStream(f);
+                    fo.write(sw.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    fo.close();
+                } catch (Throwable ignored) { }
+                if (prev != null) prev.uncaughtException(th, ex);
+            }
+        });
+    }
+
+    private File crashLogFile() { return new File(getFilesDir(), "last_crash.txt"); }
+
+    private String crashLogSummary() {
+        File f = crashLogFile();
+        if (f.isFile() && f.length() > 0) {
+            long t = f.lastModified();
+            return "上次异常已记录 · " + new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(new java.util.Date(t)) + " · 点击查看或复制";
+        }
+        return "暂无崩溃记录 · 出错时可复制发给作者";
+    }
+
+    private void openCrashLogDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(glassBg(18));
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = new TextView(this);
+        t.setText("崩溃日志");
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20); t.setTypeface(sansBlack());
+        top.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(glassChip("关闭", false, new View.OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); } }));
+        box.addView(top);
+
+        String content = "";
+        File f = crashLogFile();
+        if (f.isFile()) { try { content = AutoImporter.readTextPublic(f); } catch (Exception ignored) { } }
+        if (content.trim().isEmpty()) content = "暂无崩溃记录。\n\n如果应用闪退，重新打开后这里会记录上次异常信息，可复制后发给作者 QQ 3533212525（不会自动上传）。";
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        TextView body = new TextView(this);
+        body.setText(content);
+        body.setTextColor(TXT_BODY); body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        body.setTypeface(Typeface.MONOSPACE);
+        body.setLineSpacing(dp(3), 1.02f);
+        sv.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        slp.topMargin = dp(10);
+        box.addView(sv, slp);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(12);
+        final String copyContent = content;
+        TextView copy = glassChip("复制日志", false, null);
+        copy.setGravity(Gravity.CENTER); copy.setPadding(dp(10), dp(11), dp(10), dp(11));
+        copy.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { copyText("崩溃日志", copyContent); }
+        });
+        btns.addView(copy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView clear = glassChip("清空日志", false, null);
+        clear.setGravity(Gravity.CENTER); clear.setPadding(dp(10), dp(11), dp(10), dp(11));
+        clear.setTextColor(RED);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        clp.leftMargin = dp(10);
+        clear.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try { crashLogFile().delete(); } catch (Exception ignored) { }
+                dlg.dismiss();
+                toast("已清空崩溃日志");
+                rebuildMine();
+            }
+        });
+        btns.addView(clear, clp);
+        box.addView(btns, blp);
+
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) dw.setBackgroundDrawable(new ColorDrawable(0));
+        dlg.show();
+        Window w2 = dlg.getWindow();
+        if (w2 != null) {
+            WindowManager.LayoutParams lp = w2.getAttributes();
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+            lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.78f);
+            w2.setAttributes(lp);
+        }
+    }
+
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     @Override protected void onSaveInstanceState(Bundle outState) {
@@ -6666,6 +7007,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (dlReceiver != null) { try { unregisterReceiver(dlReceiver); } catch (Exception ignored) { } dlReceiver = null; }
+        if (pkgReceiver != null) { try { unregisterReceiver(pkgReceiver); } catch (Exception ignored) { } pkgReceiver = null; }
         if (modelDialog != null) { try { modelDialog.dismiss(); } catch (Exception ignored) { } }
         closeDetail();
         bg.shutdownNow();

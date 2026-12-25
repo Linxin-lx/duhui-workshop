@@ -83,8 +83,8 @@ public class MainActivity extends Activity {
     private boolean dark = false;
     private String latestDate = "", latestSize = "";
     private static final int REQ_LOCAL_GLB = 4098;
-    private static final String APP_UPDATE_MANIFEST = "https://paste.rs/zf7dr";
-    private static final String APP_UPDATE_FEED = "https://ntfy.sh/metropolis_workshop_upd_7k3x9/json?poll=1";
+    private static final String APP_UPDATE_RELEASE_API = "https://api.github.com/repos/Linxin-lx/duhui-workshop/releases/latest";
+    private static final String APP_UPDATE_RELEASES_PAGE = "https://github.com/Linxin-lx/duhui-workshop/releases/latest";
     private Dialog modelDialog = null;
     private ModelView localModelView = null;
     private boolean appCheckedThisSession = false;
@@ -647,58 +647,84 @@ public class MainActivity extends Activity {
         final org.json.JSONObject[] obj = new org.json.JSONObject[1];
         runBg(new Runnable() {
             @Override public void run() {
-                org.json.JSONObject best = null;
                 try {
-                    best = new org.json.JSONObject(Net.getText(APP_UPDATE_MANIFEST));
-                } catch (Exception ignored) { }
-                // 动态更新频道（可覆盖发布最新清单）；取版本号更高的一个
-                try {
-                    String feed = Net.getText(APP_UPDATE_FEED);
-                    if (feed != null && feed.startsWith("[")) {
-                        org.json.JSONArray arr = new org.json.JSONArray(feed.trim());
-                        if (arr.length() > 0) {
-                            String msg = arr.getJSONObject(arr.length() - 1).optString("message", "");
-                            if (msg.startsWith("{")) {
-                                org.json.JSONObject fo = new org.json.JSONObject(msg);
-                                if (best == null || fo.optInt("versionCode", 0) > best.optInt("versionCode", 0)) best = fo;
-                            }
-                        }
-                    }
-                } catch (Exception ignored) { }
-                if (best == null) throw new RuntimeException("no manifest");
-                obj[0] = best;
+                    obj[0] = new org.json.JSONObject(Net.getText(APP_UPDATE_RELEASE_API));
+                } catch (Exception ignored) { obj[0] = null; }
             }
         }, new Runnable() {
             @Override public void run() {
-                try {
+                runOnUiThread(new Runnable() { @Override public void run() {
                     org.json.JSONObject o = obj[0];
-                    if (o == null) return;
-                    final int code = o.optInt("versionCode", 0);
-                    final String ver = o.optString("versionName", "");
-                    final String url = o.optString("apkUrl", "");
-                    final String notes = o.optString("notes", "");
-                    int mine = ownVersionCode();
-                    if (code > mine && url != null && !url.isEmpty()) {
-                        if (silent && prefs.getInt("appNotifiedCode", 0) == code) return;
-                        prefs.edit().putInt("appNotifiedCode", code).apply();
+                    if (o == null) {
+                        if (!silent) {
+                            showSimpleDialog("检查软件更新", "暂时无法检查更新：没有访问到 GitHub 发布页（可能仓库还没有发布版本，或当前网络无法访问 GitHub）。\n\n可以点「打开发布页」手动查看。", "打开发布页", new Runnable() {
+                                @Override public void run() { openExternalUrl(APP_UPDATE_RELEASES_PAGE); }
+                            });
+                        }
+                        return;
+                    }
+                    String tag = o.optString("tag_name", "").trim();
+                    String ver = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
+                    String notes = o.optString("body", "");
+                    String url = "";
+                    org.json.JSONArray assets = o.optJSONArray("assets");
+                    if (assets != null) {
+                        for (int i = 0; i < assets.length(); i++) {
+                            org.json.JSONObject a = assets.optJSONObject(i);
+                            if (a == null) continue;
+                            String nm = a.optString("name", "");
+                            if (nm.toLowerCase().endsWith(".apk")) { url = a.optString("browser_download_url", ""); break; }
+                        }
+                    }
+                    final String apkUrl = url;
+                    final String fver = ver;
+                    boolean newer = compareVersion(ver, ownVersionName()) > 0;
+                    if (newer && apkUrl != null && !apkUrl.isEmpty()) {
+                        if (silent && prefs.getInt("appNotifiedCode", 0) == ver.hashCode()) return;
+                        prefs.edit().putInt("appNotifiedCode", fver.hashCode()).apply();
                         StringBuilder b = new StringBuilder();
                         b.append("当前版本：v").append(ownVersionName()).append("\n");
                         b.append("最新版本：v").append(ver).append("\n");
                         if (!notes.isEmpty()) b.append("\n更新内容：\n").append(notes).append("\n");
                         b.append("\n点击「立即更新」，下载完成后会自动弹出安装（覆盖安装即可，数据不会丢失）。");
                         showSimpleDialog("发现软件新版本", b.toString(), "立即更新", new Runnable() {
-                            @Override public void run() { downloadAppUpdate(url); }
+                            @Override public void run() { downloadAppUpdate(apkUrl); }
+                        });
+                    } else if (newer) {
+                        if (silent) return;
+                        showSimpleDialog("发现软件新版本", "最新版本 v" + fver + " 还没有上传 APK 附件，请前往发布页手动下载。", "打开发布页", new Runnable() {
+                            @Override public void run() { openExternalUrl(APP_UPDATE_RELEASES_PAGE); }
                         });
                     } else if (!silent) {
                         showSimpleDialog("检查软件更新", "当前已是最新版本 v" + ownVersionName() + "，无需更新。", null, null);
                     }
-                } catch (Exception ignored) { }
+                }});
             }
         }, new Runnable() {
             @Override public void run() {
                 if (!silent) toast("检查软件更新失败，请检查网络后重试");
             }
         });
+    }
+
+    /** 比较版本号（如 1.0 与 1.0.1），返回 a 相对 b 的大小。 */
+    private static int compareVersion(String a, String b) {
+        String[] pa = a == null ? new String[0] : a.replaceAll("[^0-9.]+", ".").split("\\.");
+        String[] pb = b == null ? new String[0] : b.replaceAll("[^0-9.]+", ".").split("\\.");
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int x = 0, y = 0;
+            try { if (i < pa.length) x = Integer.parseInt(pa[i]); } catch (Exception ignored) { }
+            try { if (i < pb.length) y = Integer.parseInt(pb[i]); } catch (Exception ignored) { }
+            if (x != y) return x > y ? 1 : -1;
+        }
+        return 0;
+    }
+
+    private void openExternalUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) { toast("无法打开浏览器"); }
     }
 
     /** 启动时静默检查游戏版本；有新版本且未提醒过则弹窗。 */

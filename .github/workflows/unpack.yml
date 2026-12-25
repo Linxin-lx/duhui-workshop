@@ -1,0 +1,19 @@
+name: unpack
+on: push
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          if [ -f "开源上传包.zip" ]; then
+            python3 -c "import zipfile; zipfile.ZipFile('开源上传包.zip').extractall('.')"
+            rm "开源上传包.zip"
+            git config user.name github-actions
+            git config user.email actions@users.noreply.github.com
+            git add -A
+            git commit -m "初始化源码"
+            git push
+          fi

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="workshop"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/sc_workshop"
+        android:shortcutLongLabel="@string/sc_workshop_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="ca.noban.metropolis.workshop"
+            android:targetClass="ca.noban.metropolis.workshop.MainActivity">
+            <extra android:name="shortcut" android:value="workshop" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="models"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/sc_models"
+        android:shortcutLongLabel="@string/sc_models_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="ca.noban.metropolis.workshop"
+            android:targetClass="ca.noban.metropolis.workshop.MainActivity">
+            <extra android:name="shortcut" android:value="models" />
+        </intent>
+    </shortcut>
+</shortcuts>

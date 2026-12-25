@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">都会工坊</string>
+    <string name="sc_workshop">进入工坊</string>
+    <string name="sc_workshop_long">打开都会工坊 · 浏览玩家作品</string>
+    <string name="sc_models">本地 3D 预览</string>
+    <string name="sc_models_long">离线查看本地 3D 模型</string>
+</resources>

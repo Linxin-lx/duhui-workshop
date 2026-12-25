@@ -1,0 +1,30 @@
+# 签名与密钥（绝对不要提交）
+keystore.jks
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+local.properties
+
+# 构建产物
+build/
+*/build/
+android/toolchain/
+android/workshop-app/build/
+*.apk
+*.aab
+*.apk.idsig
+*.zip
+*.dex
+*.class
+gen/
+
+# 本地缓存与临时文件
+.gradle/
+.idea/
+*.iml
+.tmp-*/
+doubao.auto_repair/
+_ref/
+backend/

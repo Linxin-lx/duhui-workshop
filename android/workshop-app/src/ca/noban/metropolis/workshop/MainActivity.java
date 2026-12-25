@@ -992,7 +992,7 @@ public class MainActivity extends Activity {
     private Drawable glassBgStrong(float radiusDp) { return new GlassDrawable(radiusDp, true); }
 
     private Drawable pressable(Drawable d) {
-        return new RippleDrawable(ColorStateList.valueOf(0x24FFFFFF), d, null);
+        return new RippleDrawable(ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1A000000), d, null);
     }
 
     private Drawable solidPill(int color, float radiusDp) {
@@ -1085,10 +1085,10 @@ public class MainActivity extends Activity {
 
     private FrameLayout makeNavItem(final String key, String label) {
         FrameLayout box = new FrameLayout(this);
-        box.setLayoutParams(new LinearLayout.LayoutParams(dp(61), dp(46)));
+        box.setLayoutParams(new LinearLayout.LayoutParams(dp(62), dp(48)));
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         tv.setTypeface(sansMedium());
         tv.setGravity(Gravity.CENTER);
         tv.setTextColor(TXT_MUTED);
@@ -1139,7 +1139,10 @@ public class MainActivity extends Activity {
             TextView tv = navLabels.get(key);
             boolean active = key.equals(activeTab);
             if (active) {
-                box.setBackgroundColor(Color.TRANSPARENT);
+                GradientDrawable sel = new GradientDrawable();
+                sel.setColor(withAlpha(accent, dark ? 0x33 : 0x1F));
+                sel.setCornerRadius(dp(15));
+                box.setBackground(sel);
                 tv.setTextColor(accent);
                 tv.setTypeface(sansBold());
             } else {
@@ -1755,10 +1758,10 @@ public class MainActivity extends Activity {
     private TextView glassChip(String text, boolean active, View.OnClickListener l) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         tv.setTypeface(active ? sansBold() : sansMedium());
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(14), dp(7), dp(14), dp(7));
+        tv.setPadding(dp(16), dp(8), dp(16), dp(8));
         if (active) {
             GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                     new int[]{ withAlpha(accent, glass ? 0x38 : 0x44), withAlpha(accent, glass ? 0x20 : 0x28) });
@@ -2631,14 +2634,14 @@ public class MainActivity extends Activity {
     private View makeCityCard(final Parsers.CityCard c, boolean horizontalCard) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pressable(glassBg(14)));
+        card.setBackground(pressable(glassBg(16)));
         card.setClipToOutline(true);
         card.setElevation(dp(0));
 
         ImageView iv = new ImageView(this);
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
         iv.setBackgroundColor(PH_COLOR);
-        card.addView(iv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(126)));
+        card.addView(iv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(128)));
         final GlyphDrawable cityFallback = new GlyphDrawable(GlyphDrawable.CITY, accent, INK, dark);
         if (c.img == null || c.img.trim().isEmpty()) {
             iv.setImageDrawable(cityFallback);
@@ -2650,10 +2653,10 @@ public class MainActivity extends Activity {
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(12), dp(10), dp(12), dp(12));
+        body.setPadding(dp(13), dp(11), dp(13), dp(13));
         TextView t = new TextView(this);
         t.setText(c.title);
-        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f); t.setTypeface(sansBold());
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); t.setTypeface(sansBold());
         t.setMaxLines(1); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         body.addView(t);
         TextView m = new TextView(this);
@@ -2680,14 +2683,14 @@ public class MainActivity extends Activity {
     private View makeWsCard(final Parsers.WsCard c) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pressable(glassBg(14)));
+        card.setBackground(pressable(glassBg(16)));
         card.setClipToOutline(true);
         card.setElevation(dp(0));
 
         ImageView iv = new ImageView(this);
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
         iv.setBackgroundColor(PH_COLOR);
-        card.addView(iv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(102)));
+        card.addView(iv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(104)));
         final GlyphDrawable wsFallback = new GlyphDrawable(wsGlyphType(c), accent, INK, dark);
         if (c.img == null || c.img.trim().isEmpty()) {
             iv.setScaleType(ImageView.ScaleType.FIT_XY);
@@ -2700,10 +2703,10 @@ public class MainActivity extends Activity {
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(10), dp(9), dp(10), dp(10));
+        body.setPadding(dp(12), dp(10), dp(12), dp(11));
         TextView t = new TextView(this);
         t.setText(c.title);
-        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14); t.setTypeface(sansBold());
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f); t.setTypeface(sansBold());
         t.setMaxLines(2); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         body.addView(t);
         TextView m = new TextView(this);
@@ -3980,37 +3983,62 @@ public class MainActivity extends Activity {
 
     private View makeGridCard(String title, String subtitle, View.OnClickListener l) {
         LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(13), dp(14), dp(13));
-        card.setBackground(pressable(glassBg(14)));
-        card.setMinimumHeight(dp(82));
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(12), dp(14));
+        card.setBackground(pressable(glassBg(16)));
+        card.setMinimumHeight(dp(86));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
         TextView t = new TextView(this);
         t.setText(title);
-        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f); t.setTypeface(sansBold());
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); t.setTypeface(sansBold());
         t.setMaxLines(1); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        card.addView(t);
+        texts.addView(t);
         TextView s = new TextView(this);
         s.setText(subtitle);
-        s.setTextColor(SUB); s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        s.setTextColor(SUB); s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         s.setMaxLines(2); s.setEllipsize(android.text.TextUtils.TruncateAt.END);
         s.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = dp(5);
-        card.addView(s, slp);
+        slp.topMargin = dp(6);
+        texts.addView(s, slp);
+        card.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView arrow = new TextView(this);
+        arrow.setText("›");
+        arrow.setTextColor(SUB);
+        arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        arrow.setGravity(Gravity.CENTER);
+        arrow.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(22), ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.leftMargin = dp(4);
+        card.addView(arrow, alp);
         card.setOnClickListener(l);
         return card;
     }
 
     private void addSectionTitle(LinearLayout parent, String title) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        View bar = new View(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(accent); bg.setCornerRadius(dp(2));
+        bar.setBackground(bg);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(4), dp(14));
+        row.addView(bar, blp);
         TextView t = new TextView(this);
         t.setText(title);
-        t.setTextColor(SUB);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        t.setTextColor(INK);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         t.setTypeface(sansBold());
-        t.setLetterSpacing(0.04f);
+        t.setLetterSpacing(0.02f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.leftMargin = dp(8);
+        row.addView(t, tlp);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(4); lp.topMargin = dp(12); lp.bottomMargin = dp(8);
-        parent.addView(t, lp);
+        lp.leftMargin = dp(2); lp.topMargin = dp(16); lp.bottomMargin = dp(10);
+        parent.addView(row, lp);
     }
 
     private void addMenuGrid(LinearLayout parent, java.util.List<View> cards) {
@@ -5059,8 +5087,8 @@ public class MainActivity extends Activity {
     private void addCodeExample(LinearLayout parent, final String title, final String code) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(12), dp(14), dp(12));
-        card.setBackground(glassBg(18));
+        card.setPadding(dp(15), dp(13), dp(15), dp(13));
+        card.setBackground(pressable(glassBg(16)));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.topMargin = dp(10);
         LinearLayout head = new LinearLayout(this);
@@ -5068,7 +5096,7 @@ public class MainActivity extends Activity {
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView name = new TextView(this);
         name.setText(title);
-        name.setTextColor(INK); name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f); name.setTypeface(sansBold());
+        name.setTextColor(INK); name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); name.setTypeface(sansBold());
         head.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView cp = glassChip("复制", false, new View.OnClickListener() {
             @Override public void onClick(View v) { copyText(title, code); }
@@ -5078,9 +5106,9 @@ public class MainActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText(code);
         tv.setTypeface(Typeface.MONOSPACE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tv.setTextColor(TXT_BODY);
-        tv.setLineSpacing(dp(2), 1.02f);
+        tv.setLineSpacing(dp(3), 1.05f);
         tv.setTextIsSelectable(true);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.topMargin = dp(8);
@@ -5089,27 +5117,41 @@ public class MainActivity extends Activity {
     }
 
     private void openGuideDialog() {
+        final String tree = "someone.corner_cafe/\n├─ pack.json\n├─ buildings.json\n├─ roads.json          （可选）\n├─ tuning.json         （可选）\n├─ templates/xxx.json  （可选）\n└─ models/\n   └─ corner_cafe.glb";
         final String packJson = "{\n  \"format\": 1,\n  \"id\": \"someone.corner_cafe\",\n  \"name\": \"街角咖啡店\",\n  \"author\": \"你的名字\",\n  \"version\": \"1.0.0\",\n  \"minGame\": \"0.9.9\"\n}";
+        final String tuningJson = "{\n  \"format\": 1,\n  \"id\": \"someone.fast_city\",\n  \"name\": \"快节奏城市\",\n  \"author\": \"你的名字\",\n  \"version\": \"1.0\",\n  \"numbers\": {\n    \"traffic.speed_scale\": 1.2,\n    \"economy.build_cost_scale\": 0.8,\n    \"services.capacity_scale\": 1.2\n  }\n}";
         final String buildingsJson = "{\n  \"format\": 1,\n  \"id\": \"someone.corner_cafe\",\n  \"name\": \"街角咖啡店\",\n  \"author\": \"你的名字\",\n  \"version\": \"1.0.0\",\n  \"buildings\": [\n    {\n      \"id\": \"someone.corner_cafe.shop\",\n      \"name\": \"街角咖啡店\",\n      \"zone\": \"com-low\",\n      \"look\": \"com-low/1\",\n      \"grow\": true,\n      \"modelLevel\": 1,\n      \"footprints\": [ { \"width\": 2, \"depth\": 2 } ],\n      \"heightL1\": 7,\n      \"heightL5\": 9,\n      \"jobsPerPlot\": 4,\n      \"model\": \"models/corner_cafe.glb\"\n    }\n  ]\n}";
-        final String roadsJson = "{\n  \"format\": 1,\n  \"id\": \"someone.boulevard\",\n  \"roads\": [\n    {\n      \"id\": \"someone.boulevard.avenue\",\n      \"tier\": \"large\",\n      \"order\": 10,\n      \"name\": \"双幅林荫大道\",\n      \"shortName\": \"林荫大道\",\n      \"lanesForward\": 2,\n      \"lanesBackward\": 2,\n      \"laneWidth\": 3.5,\n      \"median\": 3,\n      \"shoulder\": 0.5,\n      \"sidewalk\": 3,\n      \"speedKmh\": 60\n    }\n  ]\n}";
-        final String tree = "someone.corner_cafe/\n├─ pack.json\n├─ buildings.json\n├─ roads.json          （可选）\n├─ templates/xxx.json  （可选）\n└─ models/\n   └─ corner_cafe.glb";
+        final String roadsJson = "{\n  \"format\": 1,\n  \"id\": \"someone.boulevard\",\n  \"roads\": [\n    {\n      \"id\": \"someone.boulevard.avenue\",\n      \"tier\": \"large\",\n      \"order\": 10,\n      \"name\": \"双幅林荫大道\",\n      \"shortName\": \"林荫大道\",\n      \"lanesForward\": 2,\n      \"lanesBackward\": 2,\n      \"laneWidth\": 3.5,\n      \"median\": 3,\n      \"sidewalk\": 3,\n      \"speedKmh\": 60,\n      \"busLanes\": [0, 2]\n    }\n  ]\n}";
+        final String promptTuning = "请阅读我发给你的《大都会内容包格式说明》，帮我做一个数值 Mod。包 id 用 xiaoming.fast_city，名称是「快节奏城市」，作者是小明。我想要：造价便宜两成，车开得快一些，医院和学校能容纳更多人。请给出 pack.json 和 tuning.json 的完整内容，并说明每个数值改了什么。";
+        final String promptRoads = "请阅读我发给你的《大都会内容包格式说明》，帮我做一个道路包，包 id 用 xiaoming.roads。我想要两种路：双向六车道、中央有 4 米绿化带、限速 60 的大道；单行两车道、人行道 5 米宽、限速 30 的商业街。请给出完整的 roads.json。";
+        final String promptBuildings = "请阅读我发给你的《大都会内容包格式说明》，帮我做一个建筑包，包 id 用 xiaoming.oldtown。我想要三种联排住宅，临街 2 格、深 4 到 6 格，高度 10 到 15 米，借用游戏自带的外观。请给出完整的 buildings.json。";
+        final String promptFix = "网站检查我的包时提示了下面的问题。请按格式说明修改，并把修改后的完整文件发给我：（粘贴网站提示和文件内容）";
 
         final Dialog dlg = new Dialog(this);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(18), dp(20), dp(14));
-        box.setBackground(glassBg(18));
+        box.setBackground(glassBg(20));
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
         TextView t = new TextView(this);
         t.setText("工坊指南");
-        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20); t.setTypeface(sansBlack());
-        top.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21); t.setTypeface(sansBlack());
+        titles.addView(t);
+        TextView sub = new TextView(this);
+        sub.setText("格式规则 · 上传审核 · 常见问题 · 示例与 AI 提示词");
+        sub.setTextColor(SUB); sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stlp.topMargin = dp(3);
+        titles.addView(sub, stlp);
+        top.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(glassChip("复制全部示例", false, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                copyText("全部示例", "【pack.json】\n" + packJson + "\n\n【buildings.json】\n" + buildingsJson + "\n\n【roads.json】\n" + roadsJson);
+                copyText("全部示例", "【包结构】\n" + tree + "\n\n【pack.json】\n" + packJson + "\n\n【tuning.json】\n" + tuningJson + "\n\n【roads.json】\n" + roadsJson + "\n\n【buildings.json】\n" + buildingsJson);
             }
         }));
         box.addView(top);
@@ -5118,35 +5160,69 @@ public class MainActivity extends Activity {
         sv.setVerticalScrollBarEnabled(false);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, dp(10), 0, dp(4));
+        body.setPadding(0, dp(12), 0, dp(4));
         sv.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        slp.topMargin = dp(4);
+        slp.topMargin = dp(6);
         box.addView(sv, slp);
+
+        // 顶部速览小卡片
+        LinearLayout quick = new LinearLayout(this);
+        quick.setOrientation(LinearLayout.HORIZONTAL);
+        String[] qk = {"数值 Mod", "道路", "建筑", "立交"};
+        for (final String k : qk) {
+            TextView chip = glassChip(k, false, null);
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            qlp.rightMargin = dp(6);
+            quick.addView(chip, qlp);
+        }
+        body.addView(quick);
 
         TextView tv = new TextView(this);
         tv.setText(guideText());
         tv.setTextColor(TXT_BODY);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        tv.setLineSpacing(dp(4), 1.02f);
-        body.addView(tv);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tv.setLineSpacing(dp(5), 1.05f);
+        LinearLayout.LayoutParams gtlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gtlp.topMargin = dp(12);
+        body.addView(tv, gtlp);
 
         TextView exTitle = new TextView(this);
         exTitle.setText("示例文件（点右上角即可复制）");
-        exTitle.setTextColor(INK); exTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16); exTitle.setTypeface(sansBold());
+        exTitle.setTextColor(INK); exTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f); exTitle.setTypeface(sansBold());
         LinearLayout.LayoutParams etlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        etlp.topMargin = dp(18);
+        etlp.topMargin = dp(22);
         body.addView(exTitle, etlp);
-        addCodeExample(body, "包结构", tree);
+        addCodeExample(body, "包结构（目录树）", tree);
         addCodeExample(body, "pack.json", packJson);
-        addCodeExample(body, "buildings.json", buildingsJson);
-        addCodeExample(body, "roads.json", roadsJson);
+        addCodeExample(body, "tuning.json（数值 Mod）", tuningJson);
+        addCodeExample(body, "roads.json（道路）", roadsJson);
+        addCodeExample(body, "buildings.json（建筑）", buildingsJson);
+
+        TextView aiTitle = new TextView(this);
+        aiTitle.setText("给 AI 的提示词（可直接复制）");
+        aiTitle.setTextColor(INK); aiTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f); aiTitle.setTypeface(sansBold());
+        LinearLayout.LayoutParams atlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        atlp.topMargin = dp(22);
+        body.addView(aiTitle, atlp);
+        TextView aiTip = new TextView(this);
+        aiTip.setText("把官网「给 AI 的说明」全文和一个相近示例一起发给 AI，再粘贴下面的提示词。");
+        aiTip.setTextColor(SUB); aiTip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        aiTip.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams aitlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        aitlp.topMargin = dp(6);
+        body.addView(aiTip, aitlp);
+        addCodeExample(body, "数值 Mod 提示词", promptTuning);
+        addCodeExample(body, "道路提示词", promptRoads);
+        addCodeExample(body, "建筑提示词", promptBuildings);
+        addCodeExample(body, "让 AI 检查报错", promptFix);
+
         TextView tip = new TextView(this);
         tip.setText("提示：示例里的包 id、名称、作者请换成自己的；把 zip 在「上传作品」页上传，或在游戏内创意工坊安装。");
         tip.setTextColor(SUB); tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         tip.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = dp(8);
+        tlp.topMargin = dp(12);
         body.addView(tip, tlp);
 
         dlg.setContentView(box);
@@ -5156,8 +5232,8 @@ public class MainActivity extends Activity {
         Window w2 = dlg.getWindow();
         if (w2 != null) {
             WindowManager.LayoutParams lp = w2.getAttributes();
-            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
-            lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.82f);
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.93f);
+            lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.86f);
             w2.setAttributes(lp);
         }
     }
@@ -6413,12 +6489,60 @@ public class MainActivity extends Activity {
     }
 
     private String guideText() {
-        return "《大都会》资产包格式速览（0.9.9 起）\n\n" +
-                "一、包结构\n一个包是一个文件夹，打成 zip：\n<包id>/buildings.json\n<包id>/models/*.glb\n<包id>/pack.json（可选）\n<包id>/roads.json、templates/*.json（可选）\n\n" +
-                "二、buildings.json\n最外层写 format、id、name、author、version、styles（可选）、buildings。\n每种建筑：id 以包 id + 点开头；zone 为区划（如 ind-mix、com-mid）；name、look；footprints 写一个 [{width, depth}]（宽 1–12、深 1–8 格，每格 4 米）；heightL1 / heightL5（3–400 米，L5 ≥ L1）；非住宅写 jobsPerPlot（0–20）；model、modelLods（最多 2 个）、modelLevel（1–5）。\n写 grow: true 且满足规则时可以在区划里自己生长。\n\n" +
-                "三、3D 模型（models/*.glb）\n仅收 glTF 2.0 二进制 .glb，贴图打包在内（PNG/JPG）。\n单位米；原点在正门边中点、正门朝 +Z，建筑向 −Z 占满地块，左右 ±宽/2、前后 0 到 −深，各可超出 0.1 米；最多埋入地下 0.5 米；不得比写的高度高 5% 以上。\n面数/顶点：近 10000/15000，中距 2500/3750，远处 500/1000。\n每个模型最多 2 个材质、3 张贴图（边长 256/512/1024），单个 glb ≤ 4MB，zip ≤ 30MB。\n不收 Draco、meshopt、KTX2。\n\n" +
-                "四、夜间灯光\n发光材质可用 emissiveTexture 与 KHR_materials_emissive_strength 实现招牌、窗户、车灯等夜间自发光。\n\n" +
-                "五、上传\n在「上传作品」填写名称、说明、选择 zip 资产包和预览截图，并设置 6–20 位管理码即可发布。网站会按游戏规则自动检查，不合规的内容无法上传。";
+        return "《大都会》创意工坊 · 工坊指南\n（按官网教程整理，适合新手照着做）\n\n" +
+                "一、现在能做什么\n" +
+                "· 数值 Mod：tuning.json，改造价、服务容量、覆盖范围、车速、跟车、起步加速度（入门）\n" +
+                "· 道路 / 铁路：roads.json，改车道、宽度、中央带、人行道、限速、公交道等（入门）\n" +
+                "· 借用外观的建筑：buildings.json，不建模，用游戏自带外观\n" +
+                "· 自制模型的建筑：buildings.json + models/*.glb（需要建模）\n" +
+                "· 区划风格：一整套建筑一起在区划里生长\n" +
+                "· 立交模板：在游戏里修好立交后保存分享\n" +
+                "暂未开放：车辆、树木、街道道具、公共服务功能、里程碑、科技树、政策，以及带代码的 Mod。\n\n" +
+                "二、包结构与命名\n" +
+                "一个包就是一个文件夹，压缩成 zip 上传：\n" +
+                "  <包id>/pack.json\n  <包id>/buildings.json\n  <包id>/roads.json（可选）\n  <包id>/tuning.json（可选）\n  <包id>/templates/*.json（可选）\n  <包id>/models/*.glb\n" +
+                "规则：\n" +
+                "· 文件夹名、pack.json 里的 id 以及各文件里的 id 必须完全一致\n" +
+                "· 包 id 只能使用小写字母、数字、_ - .\n" +
+                "· 子项 id 必须以「包 id + 点」开头，例如 xiaoming.roads.avenue\n" +
+                "· JSON 不能写注释，不能出现中文引号、中文逗号，最后一项后面不能多逗号\n\n" +
+                "三、数值 Mod（tuning.json）\n" +
+                "需要游戏 1.0.3 及以上；安装后重启游戏才生效；多个 Mod 改同一项时按文件夹名排序，排在后面的生效；不影响存档，删除后数值恢复默认。\n" +
+                "目前可改六项，都是倍数（1 = 游戏默认）：\n" +
+                "· traffic.speed_scale　车速（相对限速）　0.6–1.4\n" +
+                "· economy.build_cost_scale　建造造价　0.25–4\n" +
+                "· services.capacity_scale　服务容量　0.5–2\n" +
+                "· services.range_scale　覆盖范围　0.5–2\n" +
+                "· traffic.headway_scale　跟车时距　0.6–1.6\n" +
+                "· traffic.acceleration_scale　起步加速度　0.6–1.6\n\n" +
+                "四、道路（roads.json）\n" +
+                "每条道路可填：\n" +
+                "· tier：small / medium / large / highway\n" +
+                "· lanesForward 1–6，lanesBackward 0–6（反向为 0 是单行道）\n" +
+                "· laneWidth 2.5–5 米；median 0–12 米（单行道必须为 0）\n" +
+                "· sidewalk 0 或 1–8 米；speedKmh 10–160\n" +
+                "· busLanes 写车道编号，如 [0, 2]，每个方向至少给普通车留一条\n" +
+                "路面、标线、护栏、路灯和行道树由游戏按这些数字自动生成，不需要图片或模型。\n\n" +
+                "五、建筑与 3D 模型\n" +
+                "· 不建模：用 look 借用自带外观（如 res-row/0），再设置占地、高度、住户数或岗位数\n" +
+                "· 自制模型：仅收 glTF 2.0 二进制 .glb，贴图打包在文件内\n" +
+                "· 单位米；原点在正门一侧地面的中点，正门朝 +Z；占地每格 4 米，模型不能超出占地\n" +
+                "· 近景模型不超过 10,000 个三角形、2 个材质、3 张贴图\n" +
+                "· 夜间亮窗：在自发光贴图中把窗户画成白色，其余画成黑色\n" +
+                "· 在区划里生长：写 \"grow\": true 和 \"modelLevel\": 1，并使用带贴图的自制模型；整套风格用 styles 声明名称，建筑用 styleSet 指向它\n" +
+                "· 安装后，在游戏的「地标 → 内容包」中手动放置\n\n" +
+                "六、立交模板\n" +
+                "主菜单打开资产编辑器 → 修建一座立交 → 点「存为立交模板」→ 从立交中心按住向外拖动圈选要保存的道路 → 命名。安装后在道路面板的「立交」中使用。\n\n" +
+                "七、上传与审核\n" +
+                "在「上传作品」填写名称、说明、选择 zip 资产包和预览截图，类型选「资产」（数值 Mod 也选资产），并设置 6–20 位管理码（更新或下架作品时要用）。网站会按游戏规则逐项检查，不合规会列出需要修改的位置。仅上传本人制作的内容，不要用其他游戏的模型、贴图、名称或商标。\n\n" +
+                "八、常见问题\n" +
+                "· 提示 id 不正确 → 检查文件夹名与所有文件里的 id 是否一致，是否只用了小写字母、数字、_ - .\n" +
+                "· 提示不是有效的 JSON → 检查中文标点、最后一项后多余的逗号、文件里写了注释\n" +
+                "· 安装后数值没变化 → 重启游戏，确认游戏版本 1.0.3 及以上\n" +
+                "· 建筑没有在区划里生长 → 看作品页写明的原因：grow / modelLevel、模型贴图、占地是否过大\n" +
+                "· 删除作品后城市 → 可以照常打开，相关道路和区划建筑由相近的自带内容代替\n\n" +
+                "九、用 AI 帮忙写\n" +
+                "把官网「给 AI 的说明」全文和一个相近的示例发给 AI，再说明想要的效果；下面有可直接复制的提示词。AI 写出的文件请以网站检查的结果为准。";
     }
 
     // ============================================================ 页面切换

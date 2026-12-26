@@ -251,6 +251,103 @@ public final class Lang {
         EN.put("\u4e0b\u8f7d\u5e76\u5b89\u88c5", "Download & Install");
         EN.put("\u68c0\u67e5\u66f4\u65b0", "Check for Updates");
         EN.put("\u6682\u4e0d\u66f4\u65b0", "Not Now");
+        EN.put("创意工坊", "Creative Workshop");
+        EN.put("发现玩家作品 · 建筑 / 道路 / 路网模板", "Discover player works · Buildings / Roads / Network templates");
+        EN.put("搜索作品、作者或类型", "Search works, authors or types");
+        EN.put("搜索作品、作者、建筑或道路", "Search works, authors, buildings or roads");
+        EN.put("♡ 我的收藏", "♡ Favorites");
+        EN.put("本页没有已收藏作品，可取消筛选或翻页", "No favorites on this page. Clear the filter or turn the page.");
+        EN.put("都会工坊 · 官方下载", "Metropolis Workshop · Official Download");
+        EN.put("安卓安装包 · 安装完成后自动清理安装包", "Android APK · Installer is removed after installation");
+        EN.put("立即下载安装包  ↓", "Download APK now  ↓");
+        EN.put("下载大都会最新版", "Download the latest Metropolis");
+        EN.put("通用与存储", "General & Storage");
+        EN.put("游戏下载", "Game Download");
+        EN.put("历史版本", "Version History");
+        EN.put("官方公告", "Official Announcements");
+        EN.put("游戏官方 QQ 群", "Official Game QQ Group");
+        EN.put("问题反馈（GitHub）", "Report a Bug (GitHub)");
+        EN.put("清理图片缓存", "Clear Image Cache");
+        EN.put("模型缓存管理", "Model Cache");
+        EN.put("刷新全部内容", "Reload Everything");
+        EN.put("导出备份", "Export Backup");
+        EN.put("导入备份", "Import Backup");
+        EN.put("粘贴链接打开", "Open Link from Clipboard");
+        EN.put("发布你的资产包 · noban.ca", "Publish your asset pack · noban.ca");
+        EN.put("基本信息", "Basic Info");
+        EN.put("作品名称 *", "Title *");
+        EN.put("内容说明", "Description");
+        EN.put("昵称 *", "Nickname *");
+        EN.put("管理码 *", "Admin Key *");
+        EN.put("资产文件与截图", "Asset File & Screenshots");
+        EN.put("选择文件", "Choose File");
+        EN.put("未选择文件", "No file selected");
+        EN.put("添加图片", "Add Images");
+        EN.put("预览截图（可选，最多 6 张）", "Screenshots (optional, up to 6)");
+        EN.put("主题色与外观", "Theme & Appearance");
+        EN.put("首页 / 工坊布局", "Home / Workshop Layout");
+        EN.put("自定义配色", "Custom Colors");
+        EN.put("经典", "Classic");
+        EN.put("紧凑", "Compact");
+        EN.put("列表", "List");
+        EN.put("系统设置", "System Settings");
+        EN.put("检查更新授权", "Update Check Permission");
+        EN.put("同意并继续", "Agree & Continue");
+        EN.put("暂不同意", "Not Now");
+        EN.put("不同意", "Decline");
+        EN.put("允许", "Allow");
+        EN.put("撤回", "Revoke");
+        EN.put("去授权", "Authorize");
+        EN.put("管理 / 撤回", "Manage / Revoke");
+        EN.put("尚未选择 · 首次使用时询问", "Not set · Asked on first use");
+        EN.put("一键导入游戏", "One-tap Import to Game");
+        EN.put("本地文件", "Local File");
+        EN.put("3D 预览", "3D Preview");
+        EN.put("复制链接", "Copy Link");
+        EN.put("本应用提示", "Notice");
+        EN.put("官方内容与社区", "Official Content & Community");
+        EN.put("语言、外观、更新与隐私权限", "Language, appearance, updates & privacy");
+        EN.put("语言、外观、通用、权限与备份", "Language, appearance, general, permissions & backup");
+        EN.put("清空缩略图与预览图缓存", "Clear thumbnail and preview caches");
+        EN.put("检测都会工坊新版本并内置更新", "Check for a new Workshop version and update in-app");
+        EN.put("对比已安装《大都会》与官网版本", "Compare installed Metropolis with the official version");
+        EN.put("重新加载首页与工坊数据", "Reload Home and Workshop data");
+        EN.put("收藏、浏览历史与设置保存为 JSON 文件", "Save favorites, history and settings to a JSON file");
+        EN.put("从备份文件恢复本机收藏与设置", "Restore local favorites and settings from a backup file");
+        EN.put("服务条款、使用风险与禁止行为", "Terms, risks and prohibited conduct");
+        EN.put("信息收集、权限与你的权利", "Data collection, permissions and your rights");
+        EN.put("非官方、内容来源与责任范围", "Unofficial status, sources and liability");
+        EN.put("官方内容 · 更新日志 · 社区 · 无后台本地应用", "Official content · Changelog · Community · Local app, no backend");
+        EN.put("收藏、记录与下载 · 数据仅存本机", "Favorites, history & downloads · Stored on device");
+        EN.put("旧版安装包 · 对比排查问题", "Older APKs · Compare and troubleshoot");
+        EN.put("游戏更新日志与配图", "Game changelog and images");
+        EN.put("资产格式、上传规则与可复制示例", "Asset formats, upload rules and copyable examples");
+        EN.put("大都会官方群 · 非软件作者群", "Official Metropolis group · Not the developer group");
+        EN.put("BUG / 闪退 / 功能建议 · 直达 GitHub Issues", "Bugs / crashes / ideas · Opens GitHub Issues");
+        EN.put("都会工坊作者 QQ：3533212525", "Workshop developer QQ: 3533212525");
+        EN.put("检查不到更新、导入失败、3D 预览等", "Update checks, import issues, 3D preview and more");
+        EN.put("查看、安装或删除已下载的安装包", "View, install or delete downloaded APKs");
+        EN.put("识别剪贴板里的 noban.ca/p/… 链接", "Detect noban.ca/p/… links in clipboard");
+        EN.put("离线预览已下载 / 已导入模型", "Preview downloaded / imported models offline");
+        EN.put("语言、外观、更新与隐私权限", "Language, appearance, updates & privacy");
+        EN.put("语言、外观、通用、权限与备份", "Language, appearance, general, permissions & backup");
+        EN.put("最新 v", "Latest v");
+        EN.put(" · 非官方客户端", " · Unofficial client");
+        EN.put("各版本更新内容", "Changelog for all versions");
+
+        EN.put("节日摆件", "Festival Ornaments");
+        EN.put("节日音乐", "Festival Music");
+        EN.put("♪ 节日音乐", "♪ Festival Music");
+        EN.put("正在播放", "Now playing");
+        EN.put("已关闭", "Off");
+        EN.put("▶ 播放音乐", "▶ Play music");
+        EN.put("♪ 播放中", "♪ Playing");
+        EN.put("🔇 关闭音乐", "🔇 Turn off music");
+        EN.put("正在播放节日音乐", "Playing festival music");
+        EN.put("开始播放节日音乐", "Festival music started");
+        EN.put("已关闭节日音乐", "Festival music turned off");
+        EN.put("节日音乐本来就是关闭状态", "Festival music is already off");
+        EN.put("音频初始化失败", "Audio failed to start");
     }
     private Lang() { }
     public static final String[] CODES = {"system","zh-CN","zh-TW","en","ja","ko","es","fr","de","pt","ru","ar","hi","id","vi","th","tr","it"};
@@ -294,6 +391,10 @@ public final class Lang {
         if ("en".equals(m)) return toEnglish(s);
         String hit = I18n.tr(m, s);
         if (hit != null) return hit;
+        if ("ja".equals(m)) {
+            String dyn = I18n.dynamicJa(s);
+            if (dyn != null) return dyn;
+        }
         // 未覆盖的长文先回退英文，再回退原文
         String en = toEnglish(s);
         if (!en.equals(s) || EN.containsKey(s)) return en;
@@ -317,7 +418,8 @@ public final class Lang {
         // 常见动态句子的轻量替换，未命中部分保持原文
         String out = s;
         String[][] phrases = {
-            {"已收藏 ", "Favorite: "}, {" 个作品与城市", " works & cities"}, {"最近看过 ", "Viewed "},
+            {"已收藏 ", "Favorites: "}, {"（本页）", " (this page)"}, {" 个作品与城市", " works & cities"}, {"最近看过 ", "Viewed "},
+            {"下载大都会最新版  v", "Download latest Metropolis  v"}, {"下载大都会最新版", "Download latest Metropolis"},
             {"下载大都会最新版  ·  v", "Download Metropolis · v"}, {"下载大都会最新版 · v", "Download Metropolis · v"}, {"共找到 ", "Found "}, {" 个作品", " works"},
             {"第 ", "Page "}, {" 页", ""}, {"已选择 ", "Selected "}, {" 张截图", " screenshots"},
             {"版本 1.1.0 正式版", "Version 1.1.0"}, {"个模型 · ", " models · "}, {"当前版本 v", "Current v"},

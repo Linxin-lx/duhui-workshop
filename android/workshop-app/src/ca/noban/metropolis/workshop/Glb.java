@@ -77,7 +77,7 @@ public class Glb {
                     if (!hasParent(nodes, i)) roots.add(i);
                 }
             }
-            for (int r : roots) traverse(r, identity(), nodes, meshes, materials, accessors, bufferViews, bytes, binStart, binLen, model, min, max);
+            for (int r : roots) traverse(r, identity(), nodes, meshes, materials, accessors, bufferViews, bytes, binStart, binLen, model, min, max, 0);
         } else {
             for (int m = 0; m < meshes.length(); m++) addMesh(meshes.getJSONObject(m), identity(), materials, accessors, bufferViews, bytes, binStart, binLen, model, min, max);
         }
@@ -101,8 +101,8 @@ public class Glb {
 
     private static void traverse(int idx, float[] parent, JSONArray nodes, JSONArray meshes, JSONArray materials,
                                  JSONArray accessors, JSONArray bufferViews, byte[] bytes, int binStart, int binLen,
-                                 Model model, float[] min, float[] max) throws Exception {
-        if (idx < 0 || idx >= nodes.length()) return;
+                                 Model model, float[] min, float[] max, int depth) throws Exception {
+        if (idx < 0 || idx >= nodes.length() || depth > 64 || model.triangles >= 20000) return;
         JSONObject node = nodes.getJSONObject(idx);
         float[] local = nodeMatrix(node);
         float[] world = mul(parent, local);
@@ -111,7 +111,7 @@ public class Glb {
             addMesh(meshes.getJSONObject(mesh), world, materials, accessors, bufferViews, bytes, binStart, binLen, model, min, max);
         }
         JSONArray ch = node.optJSONArray("children");
-        if (ch != null) for (int i = 0; i < ch.length(); i++) traverse(ch.optInt(i), world, nodes, meshes, materials, accessors, bufferViews, bytes, binStart, binLen, model, min, max);
+        if (ch != null) for (int i = 0; i < ch.length(); i++) traverse(ch.optInt(i), world, nodes, meshes, materials, accessors, bufferViews, bytes, binStart, binLen, model, min, max, depth + 1);
     }
 
     private static void addMesh(JSONObject mesh, float[] m, JSONArray materials, JSONArray accessors, JSONArray bufferViews,
@@ -160,14 +160,19 @@ public class Glb {
                     }
                 }
             }
-            // 展开三角形（直接写入连续缓冲，避免每个顶点创建对象导致手机 OOM 闪退）
+            // 展开三角形：超大模型按步长抽稀到预览预算（最多 2 万面），避免 OOM 与卡死
             int triCount = mode == 4 ? idx.length / 3 : Math.max(0, idx.length - 2);
             if (triCount <= 0) continue;
-            if ((long) model.triangles + triCount > 200000L) throw new Exception("模型太大（超过 20 万个三角面），无法在手机上预览");
-            if ((long) triCount * 30L > 9000000L) throw new Exception("模型太大，无法在手机上预览");
-            float[] arr = new float[triCount * 30];
+            int budget = 20000 - model.triangles;
+            if (budget <= 0) return;
+            int step = (int) Math.ceil(triCount / (double) Math.max(1, budget));
+            if (step < 1) step = 1;
+            int keep = Math.min(budget, (triCount + step - 1) / step);
+            if (keep <= 0) continue;
+            float[] arr = new float[keep * 30];
             int outLen = 0;
-            for (int t = 0; t < triCount; t++) {
+            int accepted = 0;
+            for (int t = 0; t < triCount && accepted < keep; t += step) {
                 int i0, i1, i2;
                 if (mode == 4) { i0 = idx[t * 3]; i1 = idx[t * 3 + 1]; i2 = idx[t * 3 + 2]; }
                 else if (mode == 5) {
@@ -199,6 +204,7 @@ public class Glb {
                         if (w[a] > max[a]) max[a] = w[a];
                     }
                 }
+                accepted++;
             }
             if (outLen == 0) continue;
             Prim gp = new Prim();
@@ -229,7 +235,7 @@ public class Glb {
 
     private static float[] readVec3(JSONObject acc, JSONArray views, byte[] bytes, int binStart, int binLen) throws Exception {
         int count = acc.getInt("count");
-        if (count <= 0 || count > 2000000) throw new Exception("顶点数量异常");
+        if (count <= 0 || count > 600000) throw new Exception("顶点数量异常");
         int bvIdx = acc.getInt("bufferView");
         JSONObject bv = views.getJSONObject(bvIdx);
         int bvOff = bv.optInt("byteOffset", 0);
@@ -237,7 +243,7 @@ public class Glb {
         int stride = bv.optInt("byteStride", 0);
         if (stride == 0) stride = 12;
         int base = binStart + bvOff + accOff;
-        if (base < 0 || base + (count - 1) * stride + 12 > bytes.length) throw new Exception("顶点数据越界");
+        if (base < 0 || (long) base + (long) (count - 1) * stride + 12L > bytes.length) throw new Exception("顶点数据越界");
         ByteBuffer bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         float[] out = new float[count * 3];
         for (int i = 0; i < count; i++) {
@@ -251,7 +257,7 @@ public class Glb {
 
     private static int[] readIndices(JSONObject acc, JSONArray views, byte[] bytes, int binStart, int binLen) throws Exception {
         int count = acc.getInt("count");
-        if (count <= 0 || count > 6000000) throw new Exception("索引数量异常");
+        if (count <= 0 || count > 1800000) throw new Exception("索引数量异常");
         int ct = acc.getInt("componentType");
         int bvIdx = acc.getInt("bufferView");
         JSONObject bv = views.getJSONObject(bvIdx);
@@ -259,7 +265,7 @@ public class Glb {
         int size = ct == 5123 ? 2 : (ct == 5125 ? 4 : 1);
         int stride = bv.optInt("byteStride", 0);
         if (stride == 0) stride = size;
-        if (base < 0 || base + (count - 1) * stride + size > bytes.length) throw new Exception("索引数据越界");
+        if (base < 0 || (long) base + (long) (count - 1) * stride + size > bytes.length) throw new Exception("索引数据越界");
         ByteBuffer bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         int[] out = new int[count];
         for (int i = 0; i < count; i++) {

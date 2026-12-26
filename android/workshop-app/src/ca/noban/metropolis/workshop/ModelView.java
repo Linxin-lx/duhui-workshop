@@ -62,7 +62,6 @@ public class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
     public ModelView(Context c) {
         super(c);
         setEGLContextClientVersion(2);
-        setEGLConfigChooser(8, 8, 8, 8, 16, 0);
         setRenderer(this);
         setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
         setPreserveEGLContextOnPause(true);
@@ -135,6 +134,17 @@ public class ModelView extends GLSurfaceView implements GLSurfaceView.Renderer {
         this.model = m;
         queueEvent(new Runnable() { @Override public void run() { lastFrame = System.currentTimeMillis(); } });
     }
+
+
+    public void resetView() {
+        rotX = 14f; rotY = 32f; zoom = 1f;
+    }
+
+    public void setAutoRotate(boolean on) {
+        autoRotate = on;
+    }
+
+    public boolean isAutoRotate() { return autoRotate; }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {

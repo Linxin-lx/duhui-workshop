@@ -160,22 +160,28 @@ public class Glb {
                     }
                 }
             }
-            // 展开三角形
-            List<float[]> verts = new ArrayList<float[]>();
+            // 展开三角形（直接写入连续缓冲，避免每个顶点创建对象导致手机 OOM 闪退）
             int triCount = mode == 4 ? idx.length / 3 : Math.max(0, idx.length - 2);
+            if (triCount <= 0) continue;
+            if ((long) model.triangles + triCount > 200000L) throw new Exception("模型太大（超过 20 万个三角面），无法在手机上预览");
+            if ((long) triCount * 30L > 9000000L) throw new Exception("模型太大，无法在手机上预览");
+            float[] arr = new float[triCount * 30];
+            int outLen = 0;
             for (int t = 0; t < triCount; t++) {
                 int i0, i1, i2;
                 if (mode == 4) { i0 = idx[t * 3]; i1 = idx[t * 3 + 1]; i2 = idx[t * 3 + 2]; }
-                else if (mode == 5) { // strip
+                else if (mode == 5) {
                     if (t % 2 == 0) { i0 = idx[t]; i1 = idx[t + 1]; i2 = idx[t + 2]; }
                     else { i0 = idx[t + 1]; i1 = idx[t]; i2 = idx[t + 2]; }
                 } else { i0 = idx[0]; i1 = idx[t + 1]; i2 = idx[t + 2]; }
                 if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= vcount || i1 >= vcount || i2 >= vcount) continue;
                 float[] w0 = xform(m, pos, i0), w1 = xform(m, pos, i1), w2 = xform(m, pos, i2);
                 float[] fn = normalOf(w0, w1, w2);
+                int[] ids = {i0, i1, i2};
+                float[][] ws = {w0, w1, w2};
                 for (int k = 0; k < 3; k++) {
-                    float[] w = k == 0 ? w0 : (k == 1 ? w1 : w2);
-                    int src = k == 0 ? i0 : (k == 1 ? i1 : i2);
+                    float[] w = ws[k];
+                    int src = ids[k];
                     float nx, ny, nz;
                     if (nor != null) {
                         nx = m[0] * nor[src * 3] + m[4] * nor[src * 3 + 1] + m[8] * nor[src * 3 + 2];
@@ -185,21 +191,21 @@ public class Glb {
                         if (len < 1e-6f) { nx = fn[0]; ny = fn[1]; nz = fn[2]; }
                         else { nx /= len; ny /= len; nz /= len; }
                     } else { nx = fn[0]; ny = fn[1]; nz = fn[2]; }
-                    verts.add(new float[]{w[0], w[1], w[2], nx, ny, nz, cr, cg, cb, ca});
+                    arr[outLen++] = w[0]; arr[outLen++] = w[1]; arr[outLen++] = w[2];
+                    arr[outLen++] = nx; arr[outLen++] = ny; arr[outLen++] = nz;
+                    arr[outLen++] = cr; arr[outLen++] = cg; arr[outLen++] = cb; arr[outLen++] = ca;
                     for (int a = 0; a < 3; a++) {
                         if (w[a] < min[a]) min[a] = w[a];
                         if (w[a] > max[a]) max[a] = w[a];
                     }
                 }
             }
-            if (verts.isEmpty()) continue;
-            float[] arr = new float[verts.size() * 10];
-            for (int i = 0; i < verts.size(); i++) System.arraycopy(verts.get(i), 0, arr, i * 10, 10);
+            if (outLen == 0) continue;
             Prim gp = new Prim();
-            gp.count = verts.size();
-            gp.data = FloatBuffer.wrap(arr);
+            gp.count = outLen / 10;
+            gp.data = FloatBuffer.wrap(arr, 0, outLen);
             model.prims.add(gp);
-            model.triangles += triCount;
+            model.triangles += gp.count / 3;
         }
     }
 
@@ -223,6 +229,7 @@ public class Glb {
 
     private static float[] readVec3(JSONObject acc, JSONArray views, byte[] bytes, int binStart, int binLen) throws Exception {
         int count = acc.getInt("count");
+        if (count <= 0 || count > 2000000) throw new Exception("顶点数量异常");
         int bvIdx = acc.getInt("bufferView");
         JSONObject bv = views.getJSONObject(bvIdx);
         int bvOff = bv.optInt("byteOffset", 0);
@@ -244,6 +251,7 @@ public class Glb {
 
     private static int[] readIndices(JSONObject acc, JSONArray views, byte[] bytes, int binStart, int binLen) throws Exception {
         int count = acc.getInt("count");
+        if (count <= 0 || count > 6000000) throw new Exception("索引数量异常");
         int ct = acc.getInt("componentType");
         int bvIdx = acc.getInt("bufferView");
         JSONObject bv = views.getJSONObject(bvIdx);

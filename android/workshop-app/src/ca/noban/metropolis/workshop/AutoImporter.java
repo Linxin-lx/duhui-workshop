@@ -1,7 +1,14 @@
 package ca.noban.metropolis.workshop;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -9,12 +16,14 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /** 资产包下载解包 + 真正写入游戏 Mods 目录（自动导入）。 */
 public class AutoImporter {
@@ -33,6 +42,10 @@ public class AutoImporter {
         public File packRoot;       // 包根目录（含 buildings.json 等）
         public List<File> glbs = new ArrayList<File>();
         public String guessedId = "";
+        public boolean hasRoads = false;
+        public boolean hasBuildings = false;
+        public boolean hasTuning = false;
+        public boolean hasTemplates = false;
     }
 
     public static File modsDir() {
@@ -43,22 +56,42 @@ public class AutoImporter {
         return new File(new File(ctx.getCacheDir(), "packs"), wsId);
     }
 
-    /** 下载 zip 并解包到缓存；已解包过则直接复用。 */
+    /** 下载资产（支持 ZIP 内容包与单文件 JSON）并解包到缓存；已解包过则直接复用。 */
     public static Pack ensurePack(Context ctx, String wsId, String downloadPath, boolean force) throws IOException {
         File dir = cachePackDir(ctx, wsId);
-        boolean cached = dir.isDirectory() && listGlbs(dir).size() > 0 && !force;
+        boolean cached = dir.isDirectory() && countFiles(dir) > 0 && !force;
         if (!cached) {
             deleteRec(dir);
             if (!dir.mkdirs() && !dir.isDirectory()) throw new IOException("无法创建缓存目录");
-            byte[] zip = Net.getBytes(Net.BASE + downloadPath);
-            unzip(zip, dir);
+            byte[] data = Net.getBytes(Net.BASE + downloadPath);
+            if (data.length >= 2 && data[0] == 'P' && data[1] == 'K') {
+                unzip(data, dir);
+            } else {
+                String text = new String(data, "UTF-8").trim();
+                if (!text.startsWith("{") && !text.startsWith("[")) throw new IOException("下载到的不是 ZIP 或 JSON 资产包");
+                String fn = guessJsonFileName(text);
+                File f = new File(dir, fn);
+                FileOutputStream fos = new FileOutputStream(f);
+                fos.write(data); fos.close();
+            }
         }
-        Pack p = new Pack();
-        p.extractedDir = dir;
-        p.packRoot = findPackRoot(dir);
-        p.glbs = listGlbs(dir);
-        p.guessedId = guessPackId(p.packRoot);
-        return p;
+        return inspectDir(dir);
+    }
+
+    private static String guessJsonFileName(String text) {
+        if (text.contains("\"numbers\"") || text.contains("\"tuning\"")) return "tuning.json";
+        if (text.contains("\"lanesForward\"") || text.contains("\"lanesBackward\"") || text.contains("\"roads\"")) return "roads.json";
+        if (text.contains("\"footprints\"") || text.contains("\"buildings\"") || text.contains("\"styles\"")) return "buildings.json";
+        return "pack.json";
+    }
+
+    private static void detectKind(Pack p) {
+        if (p == null || p.packRoot == null) return;
+        File r = p.packRoot;
+        p.hasRoads = new File(r, "roads.json").isFile();
+        p.hasBuildings = new File(r, "buildings.json").isFile();
+        p.hasTuning = new File(r, "tuning.json").isFile();
+        p.hasTemplates = new File(r, "templates").isDirectory();
     }
 
     public static String guessPackId(File root) {
@@ -100,6 +133,7 @@ public class AutoImporter {
         p.packRoot = findPackRoot(dir);
         p.glbs = listGlbs(dir);
         p.guessedId = guessPackId(p.packRoot);
+        detectKind(p);
         return p;
     }
 
@@ -230,12 +264,17 @@ public class AutoImporter {
             File target = new File(modsDir(), id);
             File parent = target.getParentFile();
             if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory()) {
-                r.message = "无法创建 Mods 目录（请授予「所有文件访问权限」）";
+                r.message = "无法创建 Mods 目录：" + parent.getAbsolutePath()
+                        + "\n\n如果已经开启「所有文件访问权限」，多半是 Android 11 及以上系统禁止直接写入其他应用的 Android/data 目录，请改用「选择 Mods 文件夹」授权。";
                 return r;
             }
-            if (target.exists()) deleteRec(target);
+            if (target.exists() && !deleteRec(target)) {
+                r.message = "无法覆盖旧的 Mods/" + id + " 文件夹，请检查权限或手动删除后重试。";
+                return r;
+            }
             if (!target.mkdirs() && !target.isDirectory()) {
-                r.message = "无法写入 Mods 目录（权限不足）";
+                r.message = "无法写入 Mods 目录：" + target.getAbsolutePath()
+                        + "\n\n如果已经开启「所有文件访问权限」，请改用「选择 Mods 文件夹」授权。";
                 return r;
             }
             copyRec(pack.packRoot, target);
@@ -253,6 +292,90 @@ public class AutoImporter {
         } catch (Exception e) {
             r.message = "导入失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             return r;
+        }
+    }
+
+    /** Android 10+ 通过 MediaStore 保存到「下载/都会工坊」，无需申请所有文件访问权限。 */
+    public static ImportResult saveForGameImport(Context ctx, Pack pack, String hintId) {
+        if (Build.VERSION.SDK_INT < 29) return saveForGameImport(pack, hintId);
+        ImportResult r = new ImportResult();
+        try {
+            if (pack == null || pack.packRoot == null || !pack.packRoot.isDirectory()) { r.message = "资产包内容为空"; return r; }
+            String id = hintId == null ? "" : hintId.trim();
+            if (id.isEmpty()) id = pack.guessedId;
+            if (id.isEmpty() || !id.matches("[a-z0-9_.\\-]{2,64}")) id = "workshop_" + System.currentTimeMillis();
+            boolean onlyRoadJson = pack.hasRoads && !pack.hasBuildings && !pack.hasTuning && !pack.hasTemplates && pack.glbs.isEmpty();
+            String name = onlyRoadJson ? id + "-roads.json" : id + ".zip";
+            String mime = onlyRoadJson ? "application/json" : "application/zip";
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/都会工坊");
+            android.net.Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) throw new IOException("系统下载目录不可写");
+            OutputStream os = ctx.getContentResolver().openOutputStream(uri);
+            if (os == null) throw new IOException("无法打开下载目录");
+            if (onlyRoadJson) {
+                FileInputStream in = new FileInputStream(new File(pack.packRoot, "roads.json"));
+                byte[] buf = new byte[16384]; int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                in.close();
+            } else {
+                ZipOutputStream zos = new ZipOutputStream(os);
+                zipRec(pack.packRoot, id, zos);
+                zos.finish();
+            }
+            os.close();
+            r.ok = true; r.files = countFiles(pack.packRoot);
+            r.message = "道路 / 模板类资产不会写入 Mods。已保存到：下载/都会工坊/" + name + "\n请在《大都会》游戏内对应的道路导入或创意工坊入口选择这个文件，不要手动放到 Mods。";
+            return r;
+        } catch (Exception e) {
+            r.message = "保存文件失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            return r;
+        }
+    }
+
+    /** 道路 / 路网模板等不走 Mods：保存到公共下载目录，供游戏内对应入口导入。 */
+    public static ImportResult saveForGameImport(Pack pack, String hintId) {
+        ImportResult r = new ImportResult();
+        try {
+            if (pack == null || pack.packRoot == null || !pack.packRoot.isDirectory()) { r.message = "资产包内容为空"; return r; }
+            String id = hintId == null ? "" : hintId.trim();
+            if (id.isEmpty()) id = pack.guessedId;
+            if (id.isEmpty() || !id.matches("[a-z0-9_.\\-]{2,64}")) id = "workshop_" + System.currentTimeMillis();
+            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "都会工坊");
+            if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory()) { r.message = "无法创建下载目录：" + dir.getAbsolutePath(); return r; }
+            boolean onlyRoadJson = pack.hasRoads && !pack.hasBuildings && !pack.hasTuning && !pack.hasTemplates && pack.glbs.isEmpty();
+            File out;
+            if (onlyRoadJson) {
+                out = new File(dir, id + "-roads.json");
+                copyRec(new File(pack.packRoot, "roads.json"), out);
+            } else {
+                out = new File(dir, id + ".zip");
+                if (out.exists()) deleteRec(out);
+                ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(out));
+                zipRec(pack.packRoot, id, zos);
+                zos.close();
+            }
+            r.ok = true; r.modDir = out; r.files = countFiles(pack.packRoot);
+            r.message = "道路 / 模板类资产不会写入 Mods。已保存到：" + out.getAbsolutePath() + "\n请在《大都会》游戏内对应的道路导入或创意工坊入口选择这个文件，不要手动放到 Mods。";
+            return r;
+        } catch (Exception e) {
+            r.message = "保存文件失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            return r;
+        }
+    }
+
+    private static void zipRec(File f, String path, ZipOutputStream zos) throws IOException {
+        if (f.isDirectory()) {
+            File[] cs = f.listFiles();
+            if (cs != null) for (File c : cs) zipRec(c, path + "/" + c.getName(), zos);
+        } else {
+            zos.putNextEntry(new ZipEntry(path));
+            FileInputStream in = new FileInputStream(f);
+            byte[] buf = new byte[16384]; int n;
+            while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+            in.close(); zos.closeEntry();
         }
     }
 
@@ -311,13 +434,14 @@ public class AutoImporter {
         return n;
     }
 
-    public static void deleteRec(File f) {
-        if (f == null || !f.exists()) return;
+    public static boolean deleteRec(File f) {
+        if (f == null || !f.exists()) return true;
+        boolean ok = true;
         if (f.isDirectory()) {
             File[] fs = f.listFiles();
-            if (fs != null) for (File c : fs) deleteRec(c);
+            if (fs != null) for (File c : fs) ok = deleteRec(c) && ok;
         }
-        f.delete();
+        return f.delete() && ok;
     }
 
     // ==================== 导入前检查 ====================
@@ -337,6 +461,110 @@ public class AutoImporter {
     }
 
     public static String readTextPublic(File f) throws IOException { return readText(f); }
+
+    // ==================== SAF 文件夹授权写入 Mods（Android 11+ 直接写 Android/data 被系统限制时的备用方案） ====================
+    private static String treeDocName(ContentResolver cr, Uri docUri) {
+        Cursor c = null;
+        try {
+            c = cr.query(docUri, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) { } finally { if (c != null) try { c.close(); } catch (Exception ignored) { } }
+        return "";
+    }
+
+    private static String findChildId(ContentResolver cr, Uri treeUri, String parentDocId, String name) {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        Cursor c = null;
+        try {
+            c = cr.query(children, new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+            while (c != null && c.moveToNext()) {
+                if (name.equals(c.getString(1))) return c.getString(0);
+            }
+        } catch (Exception ignored) { } finally { if (c != null) try { c.close(); } catch (Exception ignored) { } }
+        return null;
+    }
+
+    private static String childDocId(ContentResolver cr, Uri treeUri, String parentDocId, String name, String mime, boolean dir) throws IOException {
+        String existing = findChildId(cr, treeUri, parentDocId, name);
+        if (existing != null && !dir) return existing;
+        if (existing != null) {
+            try { DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, existing)); } catch (Exception ignored) { }
+        }
+        Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId);
+        Uri created = DocumentsContract.createDocument(cr, parentUri, mime, name);
+        if (created == null) throw new IOException("无法创建" + (dir ? "文件夹" : "文件") + "：" + name);
+        return DocumentsContract.getDocumentId(created);
+    }
+
+    private static void copyFileToTree(ContentResolver cr, Uri treeUri, String parentDocId, File src) throws IOException {
+        String docId = childDocId(cr, treeUri, parentDocId, src.getName(), "application/octet-stream", false);
+        Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+        InputStream in = new FileInputStream(src);
+        OutputStream out = null;
+        try {
+            out = cr.openOutputStream(docUri, "w");
+            if (out == null) throw new IOException("无法写入：" + src.getName());
+            byte[] buf = new byte[16384]; int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+        } finally {
+            try { in.close(); } catch (Exception ignored) { }
+            if (out != null) try { out.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static void copyDirToTree(ContentResolver cr, Uri treeUri, String parentDocId, File dir) throws IOException {
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (f.isDirectory()) {
+                String subId = childDocId(cr, treeUri, parentDocId, f.getName(), DocumentsContract.Document.MIME_TYPE_DIR, true);
+                copyDirToTree(cr, treeUri, subId, f);
+            } else {
+                copyFileToTree(cr, treeUri, parentDocId, f);
+            }
+        }
+    }
+
+    /** 通过系统文件选择器授权的目录写入（用户选择 Mods 或其上级 files 目录均可）。 */
+    public static ImportResult importToTree(Context ctx, Pack pack, String hintId, Uri treeUri) {
+        ImportResult r = new ImportResult();
+        try {
+            if (pack == null || pack.packRoot == null || !pack.packRoot.isDirectory()) { r.message = "资产包内容为空，无法导入"; return r; }
+            String id = hintId == null ? "" : hintId.trim();
+            if (id.isEmpty()) id = pack.guessedId;
+            if (id.isEmpty() || !id.matches("[a-z0-9_.\\-]{2,64}")) id = "workshop_" + System.currentTimeMillis();
+            ContentResolver cr = ctx.getContentResolver();
+            String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId);
+            String rootName = treeDocName(cr, rootUri);
+            String modsId = rootId;
+            if (!"Mods".equals(rootName)) {
+                String existingMods = findChildId(cr, treeUri, rootId, "Mods");
+                if (existingMods != null) modsId = existingMods;
+                else modsId = childDocId(cr, treeUri, rootId, "Mods", DocumentsContract.Document.MIME_TYPE_DIR, true);
+            }
+            String oldId = findChildId(cr, treeUri, modsId, id);
+            if (oldId != null) {
+                try { DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, oldId)); } catch (Exception ignored) { }
+                if (findChildId(cr, treeUri, modsId, id) != null) {
+                    r.message = "无法覆盖旧的 Mods/" + id + " 文件夹，请先在文件管理器中删除它，或在游戏内卸载旧版本后再试。";
+                    return r;
+                }
+            }
+            String targetId = childDocId(cr, treeUri, modsId, id, DocumentsContract.Document.MIME_TYPE_DIR, true);
+            copyDirToTree(cr, treeUri, targetId, pack.packRoot);
+            int count = countFiles(pack.packRoot);
+            r.ok = true;
+            r.files = count;
+            r.modDir = new File(modsDir(), id);
+            r.message = "已导入到游戏：Mods/" + id + "（" + count + " 个文件）";
+            return r;
+        } catch (Exception e) {
+            r.message = "通过文件夹授权写入失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            return r;
+        }
+    }
 
     private static String readText(File f) throws IOException {
         FileInputStream in = new FileInputStream(f);

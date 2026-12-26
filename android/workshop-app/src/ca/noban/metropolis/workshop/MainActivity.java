@@ -12,6 +12,9 @@ import android.content.res.Configuration;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.MediaPlayer;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -37,6 +40,9 @@ import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.Surface;
+import android.view.TextureView;
+import android.graphics.SurfaceTexture;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -128,9 +134,29 @@ public class MainActivity extends Activity {
     private HolidayTheme.Festival activeHoliday = null;
     private int accent = 0xFF2F66D8;
     private int bgBaseColor = 0xFFF5F7FB;
+    // 特殊 UI：可自定义渐变
+    private float uiScale = 1f;
+    private boolean uiGradient = false;
+    private boolean gradFollowAccent = true;
+    private int gradDir = 0;          // 0 上→下  1 左→右  2 斜向
+    private int gradStrength = 55;    // 0-100
+    private int gradStartColor = 0xFF5491EB;
+    private int gradEndColor = 0xFF243B6B;
+    private int accentOverride = 0;   // 非 0 时直接使用渐变预设主色
+    private static final int[] GRAD_COLORS = {0xFF5491EB, 0xFF5AC8FA, 0xFF39C5BB, 0xFF4ADE80, 0xFFF2B84B, 0xFFF97316, 0xFFEC6AA6, 0xFF9B7BF0};
     private int[] blobColors = new int[5];
     private static android.graphics.Bitmap frostBmp = null;
     private String latestVersion = "1.0.4";
+
+    // 高度自定义：自定义背景图片/视频、遮罩、卡片不透明度、屏幕方向
+    private String customBgType = "none"; // none / image / video
+    private String customBgPath = "";
+    private int bgDimPct = 35;          // 0-80 背景遮罩强度
+    private int uiOpacity = 100;        // 30-100 卡片不透明度
+    private String orientationPref = "auto"; // auto / portrait / landscape
+    private ImageView customBgImage = null;
+    private BackgroundVideoView customBgVideo = null;
+    private View customBgDim = null;
 
     private Parsers.Detail pendingImport = null;
     private TextView detailDlBtn = null;
@@ -152,6 +178,16 @@ public class MainActivity extends Activity {
 
     private static int withAlpha(int color, int alpha) { return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24); }
 
+    private static int blendColor(int a, int b, float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        int aa = Color.alpha(a), ba = Color.alpha(b);
+        int r = Math.round(Color.red(a) * (1 - t) + Color.red(b) * t);
+        int g = Math.round(Color.green(a) * (1 - t) + Color.green(b) * t);
+        int bl = Math.round(Color.blue(a) * (1 - t) + Color.blue(b) * t);
+        int al = Math.round(aa * (1 - t) + ba * t);
+        return Color.argb(al, r, g, bl);
+    }
+
     private static int hsv(int h, int s, int v) {
         return Color.HSVToColor(new float[]{((h % 360) + 360) % 360, Math.max(0, Math.min(100, s)) / 100f, Math.max(0, Math.min(100, v)) / 100f});
     }
@@ -161,14 +197,19 @@ public class MainActivity extends Activity {
         int[] off = {0, 34, -30, 68, -64};
         float k = Math.max(0f, Math.min(1f, bgIntensity / 100f));
         if (dark) {
-            accent = hsv(hue, 48 + sat / 3, 92);
+            accent = accentOverride != 0 ? accentOverride : hsv(hue, 48 + sat / 3, 92);
             bgBaseColor = 0xFF0F1115;
         } else {
-            accent = hsv(hue, 54 + sat / 3, 78);
+            accent = accentOverride != 0 ? accentOverride : hsv(hue, 54 + sat / 3, 78);
             bgBaseColor = 0xFFF5F6F8;
         }
         activeHoliday = HolidayTheme.current(new java.util.Date());
-        if (holidayAuto && activeHoliday != null) accent = activeHoliday.accent(dark);
+        // 特殊 UI 渐变：默认跟随主题色生成；关闭跟随时使用用户自定义起止色
+        if (gradFollowAccent) {
+            gradStartColor = accent;
+            gradEndColor = blendColor(accent, dark ? 0xFF0A0D14 : 0xFFFFFFFF, dark ? 0.62f : 0.46f);
+        }
+        // 用户选择的主题色 / 预设优先，不再被节日配色强制覆盖成红色
         for (int i = 0; i < 5; i++) blobColors[i] = 0x00000000;
     }
 
@@ -176,9 +217,14 @@ public class MainActivity extends Activity {
     private static final int REQ_SHOTS = 5202;
     private static final int REQ_BACKUP = 5203;
     private static final int REQ_MODS_TREE = 5204;
+    private static final int REQ_EDIT_PACK = 5211;
+    private static final int REQ_EDIT_SHOT = 5212;
+    private static final int REQ_BG_IMAGE = 5231;
+    private static final int REQ_BG_VIDEO = 5232;
 
     private SharedPreferences prefs;
     private boolean glass = true;
+    private boolean navVertical = false;
 
     private FrameLayout root;
     private FrameLayout contentHost;
@@ -217,6 +263,10 @@ public class MainActivity extends Activity {
     private Uri packUri = null;
     private final List<Uri> shotUris = new ArrayList<Uri>();
     private boolean uploading = false;
+    // 修改已发布作品（管理码验证后的编辑表单）
+    private String editWorkId = null, editWorkKey = null;
+    private Uri editPackUri = null, editShotUri = null;
+    private TextView editPackLabel = null, editShotLabel = null;
     private AutoImporter.Inspection uploadCheckResult = null;
     private String uploadCheckedKey = "";
     private String uploadWarnConfirmedFor = "";
@@ -230,7 +280,7 @@ public class MainActivity extends Activity {
     private FrameLayout settingsOverlay = null;
     private String detailId = null;
 
-    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density * uiScale); }
     private Typeface sansBold() { return Typeface.create("sans-serif", Typeface.BOLD); }
     private Typeface sansMedium() { return Typeface.create("sans-serif-medium", Typeface.NORMAL); }
     private Typeface sansBlack() { return Typeface.create("sans-serif-black", Typeface.NORMAL); }
@@ -246,11 +296,44 @@ public class MainActivity extends Activity {
         if (themeIdx < -1 || themeIdx >= PRESET_NAMES.length) themeIdx = 0;
         hue = prefs.getInt("hue", PRESET_HUE[Math.max(0, themeIdx)]);
         sat = prefs.getInt("sat", PRESET_SAT[Math.max(0, themeIdx)]);
+        uiScale = Math.max(0.75f, Math.min(1.4f, prefs.getInt("uiScale", 100) / 100f));
+        accentOverride = prefs.getInt("accentOverride", 0);
+        uiGradient = prefs.getBoolean("uiGradient", false);
+        gradFollowAccent = prefs.getBoolean("gradFollow", true);
+        gradDir = prefs.getInt("gradDir", 0);
+        gradStrength = prefs.getInt("gradStrength", 55);
+        gradStartColor = prefs.getInt("gradStartColor", 0xFF5491EB);
+        gradEndColor = prefs.getInt("gradEndColor", 0xFF243B6B);
         bgIntensity = prefs.getInt("bgIntensity", 46);
         darkMode = prefs.getInt("darkMode", 0);
+        customBgType = prefs.getString("customBgType", "none");
+        customBgPath = prefs.getString("customBgPath", "");
+        bgDimPct = prefs.getInt("bgDimPct", 35);
+        uiOpacity = prefs.getInt("uiOpacity", 100);
+        if (uiOpacity < 30 || uiOpacity > 100) uiOpacity = 100;
+        orientationPref = prefs.getString("orientation", "auto");
         holidayAuto = true;
         latestVersion = prefs.getString("latestVersion", latestVersion);
         applyPalette();
+        // 节日期间自动默认启用该节日的限定渐变主题（例如圣诞节红绿渐变）。
+        // 同一节日里用户若手动切换过其他主题，本次节日内不再强制覆盖；下一个节日会重新自动切换。
+        HolidayTheme.Festival autoFest = HolidayTheme.current(new java.util.Date());
+        if (autoFest != null) {
+            String dismissed = prefs.getString("holidayThemeDismissed", "");
+            String applied = prefs.getString("holidayThemeApplied", "");
+            if (!autoFest.id.equals(dismissed) && !autoFest.id.equals(applied)) {
+                uiGradient = true;
+                gradFollowAccent = false;
+                gradDir = 2;
+                gradStrength = 56;
+                boolean isXmas = "xmas".equals(autoFest.id) || "xmasEve".equals(autoFest.id);
+                gradStartColor = isXmas ? (dark ? 0xFFB95C68 : 0xFFC96A72) : autoFest.accent(dark);
+                gradEndColor = isXmas ? (dark ? 0xFF4F8F6B : 0xFF6FA98A) : HolidayTheme.secondary(autoFest, dark);
+                accentOverride = gradStartColor;
+                prefs.edit().putString("holidayThemeApplied", autoFest.id).apply();
+                persistTheme();
+            }
+        }
         applyThemeColors();
         if (savedInstanceState != null) {
             String t = savedInstanceState.getString("tab");
@@ -271,6 +354,7 @@ public class MainActivity extends Activity {
         appUpdateDownloadId = prefs.getLong("appDlId", -1L);
         registerDownloadReceiver();
         cleanupInstalledApks();
+        applyOrientationPreference();
         buildUi();
         if (!prefs.getBoolean("agreed_terms", false)) {
             ui.post(new Runnable() { @Override public void run() { showFirstRunAgreement(); } });
@@ -296,18 +380,26 @@ public class MainActivity extends Activity {
     private String whatsNewText() {
         String v = ownVersionName();
         String out = "";
-        if (v.startsWith("1.1.2")) {
+        if (v.startsWith("1.1.3")) {
+            out = "【1.1.3 新内容】\n"
+                    + "· 设置页全面更新：新增屏幕方向、自定义背景、界面透明度、开源与协议入口\n"
+                    + "· 新增自定义背景：可自由导入本机图片或视频作为整个软件背景，视频静音循环播放；支持背景遮罩调节\n"
+                    + "· 新增界面不透明度调节：卡片背景可自由变通透，配合自定义背景打造专属界面\n"
+                    + "· 设置中可切换竖屏 / 横屏 / 跟随系统；平板与横屏大屏自动居中内容、限制阅读宽度，工坊自动 4 列显示\n"
+                    + "· 工坊翻页栏与翻页按钮完全透明，不再有胶囊底色遮挡\n"
+                    + "· 横屏专属 UI：左侧竖向导航栏、扁平横向页头、横屏首页横向搜索栏、工坊 4/5 列；平板自动居中适配\n"
+                    + "· 自定义背景导入处醒目标注推荐比例（竖屏 9:16 / 横屏 16:9 / 平板 4:3），并显示当前背景实际分辨率与比例\n"
+                    + "· 新增 MIT 开源许可、版权与内容授权、第三方服务说明，以及 GitHub 仓库、Releases、官网地址入口（设置页与信息页同步更新）\n";
+        } else if (v.startsWith("1.1.2")) {
             out = "【1.1.2 新内容】\n"
-                    + "· 界面修整：顶部渐变头通栏贴边、仅底部圆角；设置 / 刷新改为圆形图标按钮\n"
-                    + "· 底部导航去掉大块选中背景，改为图标 + 文字 + 主题色小圆点指示；卡片图片按圆角裁切\n"
-                    + "· 工坊页重做：轻量大标题页头 + 一体化搜索栏 + 填充式筛选胶囊 + 作品卡类型标签 / 收藏爱心\n"
-                    + "· 首页新增快捷搜索条；工坊新增「♡ 我的收藏」筛选，长按作品卡可快速收藏 / 取消收藏\n"
-                    + "· 更新日志改为每版本独立专栏卡片，可单独复制某个版本\n"
-                    + "· 3D 预览改为纯软件投影渲染，修复 3D 模型预览闪退，超大模型自动抽稀\n"
-                    + "· 「设置」入口同步放到「我的」和「信息」页：页面内设置卡片 + 右上角齿轮入口\n"
-                    + "· 日语界面补齐全部核心词条，修复选日语后大量回退英文的问题\n"
-                    + "· 修复 1.1.0-building 更新检测与安装包自动清理，版本展示统一读取实际版本号";
-        } else if (v.startsWith("1.1.1")) {
+                    + "· 全界面 UI 重做：所有页面顶部改为紧凑细条页头，整体更矮、更不挡视野；全局卡片改为清爽扁平风格\n"
+                    + "· 工坊页重构：页头、搜索栏、分类与排序筛选全部并入滚动区域，向上滑动自动让出屏幕视野\n"
+                    + "· 首页提示条压成单行紧凑样式，列表卡片与图标缩小留白，同屏可看更多内容\n"
+                    + "· 新增「软件历史版本」：在信息 / 我的页直接查看并下载都会工坊 1.1.1、1.1.0 旧版安装包\n"
+                    + "· 新增「修改已发布作品」：输入作品编号与正确管理码验证后，可修改标题、说明并可选更换资产包或封面\n"
+                    + "· 新增开源与协议：开源许可协议（MIT）、版权与内容授权、第三方服务说明；信息页新增 GitHub 仓库、Releases、官网地址与官网协议入口\n"
+                    + "· 修复下载管理中点击安装后安装包不自动删除的问题：记录安装任务并在安装完成 / 启动 / 返回时统一清理，旧残留安装包也会自动清理\n"
+                    + "· 保留三列工坊、收藏筛选、每版本独立可复制更新日志等全部功能\n";        } else if (v.startsWith("1.1.1")) {
             out = "【1.1.1 新内容】\n"
                     + "· 界面修整：顶部渐变头改为通栏贴边、只保留底部圆角，操作按钮改为圆形图标（⚙ / ↻），不再像悬浮大卡片\n"
                     + "· 底部导航去掉大块选中背景，改为图标 + 文字 + 主题色小圆点指示；卡片内容按圆角裁切更整齐\n"
@@ -363,21 +455,82 @@ public class MainActivity extends Activity {
     // ---------------- 安装完成自动清理安装包 ----------------
     private android.content.BroadcastReceiver pkgReceiver = null;
     /** 安装完成后清理残留安装包：即使应用进程被系统杀掉，下次启动也会按安装时间补删。 */
-    private void cleanupInstalledApks() {
+    /** 把 content:// 或 file:// 的下载地址还原为本机文件路径。 */
+    private String uriPathOf(String uriStr) {
+        if (uriStr == null || uriStr.isEmpty()) return "";
         try {
-            String ap = prefs.getString("appApkPath", "");
-            File af = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "workshop_update.apk");
-            if (ap.isEmpty()) ap = af.getAbsolutePath();
-            File f = new File(ap);
-            if (f.isFile()) {
-                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
-                if (pi.lastUpdateTime > f.lastModified()) {
-                    f.delete();
+            Uri u = Uri.parse(uriStr);
+            String p = u.getPath();
+            return p == null ? "" : p;
+        } catch (Exception e) { return ""; }
+    }
+
+    /** 清理所有「都会工坊」已完成安装包任务；cutoff>0 时只删除修改时间不晚于 cutoff 的旧包。 */
+    private int purgeCompletedAppDownloads(long cutoff) {
+        int removed = 0;
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) return 0;
+            android.database.Cursor c = null;
+            try {
+                c = dm.query(new DownloadManager.Query());
+                while (c != null && c.moveToNext()) {
+                    long id = -1L, lastMod = 0L;
+                    String title = null, local = null, uri = null;
+                    int st = -1;
+                    try { id = c.getLong(c.getColumnIndex(DownloadManager.COLUMN_ID)); } catch (Exception ignored) { }
+                    try { title = c.getString(c.getColumnIndex(DownloadManager.COLUMN_TITLE)); } catch (Exception ignored) { }
+                    try { local = c.getString(c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)); } catch (Exception ignored) { }
+                    try { uri = c.getString(c.getColumnIndex(DownloadManager.COLUMN_URI)); } catch (Exception ignored) { }
+                    try { st = c.getInt(c.getColumnIndex(DownloadManager.COLUMN_STATUS)); } catch (Exception ignored) { }
+                    try { int lmi = c.getColumnIndex("last_modified_timestamp"); if (lmi >= 0) lastMod = c.getLong(lmi); } catch (Exception ignored) { }
+                    if (st != DownloadManager.STATUS_SUCCESSFUL) continue;
+                    boolean mine = title != null && title.contains("都会工坊") && !title.contains("大都会");
+                    if (!mine && title != null) continue;
+                    if (title == null && uri != null && uri.contains("noban.ca")) mine = true;
+                    if (!mine) continue;
+                    String path = uriPathOf(local);
+                    File f = path.isEmpty() ? null : new File(path);
+                    long lm = lastMod > 0 ? lastMod : (f != null && f.isFile() ? f.lastModified() : 0L);
+                    if (cutoff > 0 && lm > cutoff) continue;
+                    if (f != null && f.isFile()) { try { f.delete(); } catch (Exception ignored) { } }
+                    try { dm.remove(id); } catch (Exception ignored) { }
+                    removed++;
+                }
+            } finally { if (c != null) try { c.close(); } catch (Exception ignored) { } }
+        } catch (Exception ignored) { }
+        return removed;
+    }
+
+    private void cleanupInstalledApks() {
+        boolean cleaned = false;
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long updateAt = pi.lastUpdateTime;
+            String[] paths = { prefs.getString("appApkPath", ""), prefs.getString("lastInstallPath", "") };
+            for (String ap : paths) {
+                if (ap == null || ap.isEmpty()) continue;
+                File f = new File(ap);
+                if (f.isFile() && f.lastModified() <= updateAt) {
+                    if (f.delete()) cleaned = true;
+                }
+            }
+            long pendingAt = prefs.getLong("pendingInstallAt", 0L);
+            if (pendingAt > 0 && updateAt >= pendingAt) {
+                try {
                     DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
                     long id = prefs.getLong("appDlId", -1L);
+                    long id2 = prefs.getLong("lastInstallDlId", -1L);
                     if (dm != null && id > 0) dm.remove(id);
-                    prefs.edit().remove("appDlId").remove("appApkPath").apply();
-                }
+                    if (dm != null && id2 > 0 && id2 != id) dm.remove(id2);
+                } catch (Exception ignored) { }
+                cleaned = true;
+            }
+            if (purgeCompletedAppDownloads(updateAt) > 0) cleaned = true;
+            if (cleaned) {
+                prefs.edit().remove("appDlId").remove("appApkPath").remove("lastInstallDlId")
+                        .remove("lastInstallPath").remove("pendingInstallAt").apply();
+                toast("安装包已自动删除");
             }
         } catch (Exception ignored) { }
         try {
@@ -421,10 +574,17 @@ public class MainActivity extends Activity {
                         toast("游戏已更新，安装包已自动删除");
                     } else if (getPackageName().equals(pkg)) {
                         long id = prefs.getLong("appDlId", -1L);
+                        long id2 = prefs.getLong("lastInstallDlId", -1L);
                         String path = prefs.getString("appApkPath", "");
+                        String path2 = prefs.getString("lastInstallPath", "");
                         if (!path.isEmpty()) { try { new File(path).delete(); } catch (Exception ignored) { } }
+                        if (!path2.isEmpty() && !path2.equals(path)) { try { new File(path2).delete(); } catch (Exception ignored) { } }
                         if (id > 0) { dm.remove(id); }
-                        prefs.edit().remove("appDlId").remove("appApkPath").apply();
+                        if (id2 > 0 && id2 != id) { dm.remove(id2); }
+                        purgeCompletedAppDownloads(0);
+                        prefs.edit().remove("appDlId").remove("appApkPath").remove("lastInstallDlId")
+                                .remove("lastInstallPath").remove("pendingInstallAt").apply();
+                        toast("新版本已安装，安装包已自动删除");
                     }
                 } catch (Exception ignored) { }
             }
@@ -995,11 +1155,59 @@ public class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (darkMode == 0) {
-            applyPalette();
-            applyThemeColors();
-            if (root != null) { buildUi(); showTab(activeTab); }
+        boolean settingsWasOpen = settingsOverlay != null;
+        String tab = activeTab;
+        applyPalette();
+        applyThemeColors();
+        applySystemBarIcons();
+        if (root != null) {
+            buildUi();
+            showTab(tab);
+            if (settingsWasOpen) openSettingsPage();
         }
+    }
+
+    /** 是否平板 / 大屏设备（最小宽度 ≥ 600dp）。 */
+    private boolean isLargeScreen() {
+        Configuration c = getResources().getConfiguration();
+        return c.smallestScreenWidthDp >= 600;
+    }
+
+    /** 当前是否横屏独立 UI。 */
+    private boolean isLandscapeUi() {
+        Configuration c = getResources().getConfiguration();
+        return c.orientation == Configuration.ORIENTATION_LANDSCAPE && c.screenWidthDp > c.screenHeightDp;
+    }
+
+    /** 页面底部留白：竖屏给底部导航让位，横屏使用侧边导航栏无需留白。 */
+    private int pageBottomPad(int portraitDp) {
+        return isLandscapeUi() ? dp(16) + navBarHeight() : dp(portraitDp) + navBarHeight();
+    }
+
+    /** 大屏 / 横屏时居中内容，限制最大阅读宽度，避免横向拉伸太散。 */
+    private int contentSidePaddingDp() {
+        Configuration c = getResources().getConfiguration();
+        int rail = isLandscapeUi() ? 78 : 0;
+        int maxW = isLandscapeUi() ? (isLargeScreen() ? 1100 : 900) : (isLargeScreen() ? 900 : 760);
+        return Math.max(0, (c.screenWidthDp - rail - maxW) / 2);
+    }
+
+    /** 工坊作品列数：平板 / 宽屏 4 列，普通竖屏 3 列。 */
+    private int wsColumnCount() {
+        Configuration c = getResources().getConfiguration();
+        if (layoutPreset == 2) return 1;
+        if (isLandscapeUi()) return isLargeScreen() ? 5 : 4;
+        return (isLargeScreen() || c.screenWidthDp >= 700) ? 4 : 3;
+    }
+
+    private void applyOrientationPreference() {
+        String o = prefs.getString("orientation", "auto");
+        orientationPref = o;
+        try {
+            if ("portrait".equals(o)) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            else if ("landscape".equals(o)) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            else setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        } catch (Exception ignored) { }
     }
 
     private void applyPalette() {
@@ -1031,10 +1239,31 @@ public class MainActivity extends Activity {
         ambientView = bgv;
         root.addView(bgv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // 自定义背景层：图片 / 视频 + 可调暗化遮罩
+        customBgImage = new ImageView(this);
+        customBgImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        customBgImage.setVisibility(View.GONE);
+        customBgImage.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(customBgImage, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        customBgVideo = new BackgroundVideoView(this);
+        customBgVideo.setVisibility(View.GONE);
+        customBgVideo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(customBgVideo, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        customBgDim = new View(this);
+        customBgDim.setBackgroundColor(0xFF000000);
+        customBgDim.setVisibility(View.GONE);
+        customBgDim.setClickable(false);
+        customBgDim.setFocusable(false);
+        customBgDim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(customBgDim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         contentHost = new FrameLayout(this);
         FrameLayout.LayoutParams chp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         chp.bottomMargin = 0;
-        contentHost.setPadding(0, statusBarHeight(), 0, 0);
+        int railPad = isLandscapeUi() ? 78 : 0;
+        contentHost.setPadding(dp(railPad + contentSidePaddingDp()), statusBarHeight(), dp(contentSidePaddingDp()), isLandscapeUi() ? navBarHeight() : 0);
         root.addView(contentHost, chp);
 
         buildHomePage();
@@ -1048,19 +1277,33 @@ public class MainActivity extends Activity {
         contentHost.addView(pageInfo);
         contentHost.addView(pageMine);
 
-        if (holidayAuto && activeHoliday != null) {
-            HolidayEffectView fx = new HolidayEffectView(this, activeHoliday.id);
-            fx.setClickable(false);
-            fx.setFocusable(false);
-            fx.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            root.addView(fx, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // 已移除满屏飘落雪花小圆点特效，避免干扰阅读与点击
+        if (isLandscapeUi()) {
+            // 横屏专属：左侧竖向导航栏
+            navPill = buildNavRail();
+            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(dp(78), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START);
+            root.addView(navPill, rlp);
+        } else {
+            navVertical = false;
+            navPill = buildNav();
+            // 分页栏底边按底部导航实际测量高度动态让位，避免又被导航遮挡或留出过大空白
+            navPill.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int orr, int ob) {
+                    int h = navPill.getHeight();
+                    if (!isLandscapeUi() && pageWorkshop != null && h > 0) {
+                        int pad = h + dp(10);
+                        if (pageWorkshop.getPaddingBottom() != pad) pageWorkshop.setPadding(0, 0, 0, pad);
+                    }
+                }
+            });
+            int navW = isLargeScreen() ? Math.min(dp(560), getResources().getDisplayMetrics().widthPixels - dp(24)) : ViewGroup.LayoutParams.MATCH_PARENT;
+            FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(navW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            nlp.bottomMargin = 0;
+            root.addView(navPill, nlp);
         }
-        navPill = buildNav();
-        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        nlp.bottomMargin = 0;
-        root.addView(navPill, nlp);
 
         setContentView(root);
+        refreshCustomBackground();
         showTab(activeTab);
         ui.removeCallbacks(backdropTicker);
         ui.postDelayed(backdropTicker, 60);
@@ -1262,19 +1505,38 @@ public class MainActivity extends Activity {
         if (v instanceof TextView) {
             TextView tv = (TextView) v;
             CharSequence raw = tv.getText();
-            if ("设置".contentEquals(raw)) { tv.setContentDescription("设置"); tv.setText("⚙\uFE0E"); }
-            else if ("刷新".contentEquals(raw)) { tv.setContentDescription("刷新"); tv.setText("↻"); }
-            tv.setTextColor(Color.WHITE);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
-            tv.setTypeface(sansMedium());
-            tv.setGravity(Gravity.CENTER);
-            tv.setIncludeFontPadding(false);
-            tv.setPadding(0, 0, 0, 0);
-            tv.setBackground(pressableBg(solidPill(0x24FFFFFF, 20), 0x33FFFFFF));
-            if (tv.getParent() instanceof LinearLayout) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(40));
-                lp.leftMargin = dp(8);
-                tv.setLayoutParams(lp);
+            String cd = tv.getContentDescription() == null ? "" : tv.getContentDescription().toString();
+            boolean isIcon = "设置".contentEquals(raw) || "刷新".contentEquals(raw) || "↻".contentEquals(raw) || "⚙\uFE0E".contentEquals(raw)
+                    || "设置".equals(cd) || "刷新".equals(cd);
+            if (isIcon) {
+                if ("设置".contentEquals(raw)) { tv.setContentDescription("设置"); tv.setText("⚙\uFE0E"); }
+                else if ("刷新".contentEquals(raw)) { tv.setContentDescription("刷新"); tv.setText("↻"); }
+                tv.setTextColor(Color.WHITE);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+                tv.setTypeface(sansMedium());
+                tv.setGravity(Gravity.CENTER);
+                tv.setIncludeFontPadding(false);
+                tv.setPadding(0, 0, 0, 0);
+                tv.setBackground(pressableBg(solidPill(0x24FFFFFF, 20), 0x33FFFFFF));
+                if (tv.getParent() instanceof LinearLayout) {
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+                    lp.leftMargin = dp(6);
+                    tv.setLayoutParams(lp);
+                }
+            } else {
+                // 文字按钮（例如「修改作品」）：半透明胶囊
+                tv.setTextColor(Color.WHITE);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                tv.setTypeface(sansBold());
+                tv.setGravity(Gravity.CENTER);
+                tv.setIncludeFontPadding(false);
+                tv.setPadding(dp(11), dp(7), dp(11), dp(7));
+                tv.setBackground(pressableBg(solidPill(0x2EFFFFFF, 16), 0x44FFFFFF));
+                if (tv.getParent() instanceof LinearLayout) {
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.leftMargin = dp(6);
+                    tv.setLayoutParams(lp);
+                }
             }
         } else if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
@@ -1299,17 +1561,22 @@ public class MainActivity extends Activity {
             if (b.width() <= 0 || b.height() <= 0) return;
             Path path = new Path();
             path.addRoundRect(b, radiusPx, radiusPx, Path.Direction.CW);
+            int alpha = Math.round(255f * Math.max(0, Math.min(100, uiOpacity)) / 100f);
             p.setStyle(Paint.Style.FILL);
-            // 新 UI 卡片：极轻的顶亮底柔渐变 + 主题色细描边，取代死白方块
-            p.setShader(new LinearGradient(b.left, b.top, b.right, b.bottom,
-                    dark ? 0xFF20252F : 0xFFFFFFFF,
-                    dark ? 0xFF171B22 : withAlpha(accent, 0x08), android.graphics.Shader.TileMode.CLAMP));
+            p.setAlpha(alpha);
+            // 卡片保持干净稳定的表面色，不跟随背景渐变染色，保证封面和文字清晰
+            int cardTop = dark ? 0xFF1D212A : 0xFFFFFFFF;
+            int cardBottom = dark ? 0xFF171B22 : 0xFFF7F8FB;
+            int cardStroke = dark ? 0x1FFFFFFF : 0xFFEAECF0;
+            p.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
+                    cardTop, cardBottom, android.graphics.Shader.TileMode.CLAMP));
             c.drawPath(path, p);
             p.setShader(null);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(dp(1.0f));
-            p.setColor(dark ? 0x26FFFFFF : withAlpha(accent, 0x18));
+            p.setColor(cardStroke);
             c.drawPath(path, p);
+            p.setAlpha(255);
         }
 
         @Override public void getOutline(android.graphics.Outline outline) {
@@ -1377,6 +1644,246 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    /** 自定义背景视频：TextureView 居中裁切播放，静音循环。 */
+    private class BackgroundVideoView extends TextureView implements TextureView.SurfaceTextureListener {
+        private MediaPlayer mp = null;
+        private String sourcePath = null;
+        private boolean prepared = false;
+        private int vw = 0, vh = 0;
+
+        BackgroundVideoView(Context c) {
+            super(c);
+            setSurfaceTextureListener(this);
+        }
+
+        void setSource(String path) {
+            sourcePath = path;
+            if (isAvailable()) openSource();
+        }
+
+        private void openSource() {
+            releasePlayer();
+            if (sourcePath == null || sourcePath.isEmpty()) return;
+            try {
+                mp = new MediaPlayer();
+                mp.setDataSource(sourcePath);
+                mp.setLooping(true);
+                mp.setVolume(0f, 0f);
+                mp.setSurface(new Surface(getSurfaceTexture()));
+                mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                    @Override public void onPrepared(MediaPlayer m) {
+                        prepared = true;
+                        vw = m.getVideoWidth();
+                        vh = m.getVideoHeight();
+                        updateCropMatrix();
+                        try { m.start(); } catch (Exception ignored) { }
+                    }
+                });
+                mp.prepareAsync();
+            } catch (Exception ignored) { releasePlayer(); }
+        }
+
+        private void updateCropMatrix() {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0 || vw <= 0 || vh <= 0) return;
+            float scale = Math.max(w / (float) vw, h / (float) vh);
+            Matrix m = new Matrix();
+            m.setScale(scale, scale);
+            m.postTranslate((w - vw * scale) * 0.5f, (h - vh * scale) * 0.5f);
+            setTransform(m);
+        }
+
+        void pausePlayback() {
+            try { if (mp != null && prepared && mp.isPlaying()) mp.pause(); } catch (Exception ignored) { }
+        }
+
+        void resumePlayback() {
+            try {
+                if (mp != null && prepared && !mp.isPlaying()) mp.start();
+                else if (sourcePath != null && !sourcePath.isEmpty() && isAvailable() && mp == null) openSource();
+            } catch (Exception ignored) { }
+        }
+
+        void stopPlayback() {
+            releasePlayer();
+            sourcePath = null;
+        }
+
+        private void releasePlayer() {
+            prepared = false;
+            if (mp != null) {
+                try { mp.stop(); } catch (Exception ignored) { }
+                try { mp.release(); } catch (Exception ignored) { }
+                mp = null;
+            }
+        }
+
+        @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) { openSource(); }
+        @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) { updateCropMatrix(); }
+        @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) { releasePlayer(); return true; }
+        @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) { }
+    }
+
+    /** 应用自定义背景：图片 / 视频 / 无。 */
+    private void refreshCustomBackground() {
+        if (customBgImage == null || customBgVideo == null || customBgDim == null) return;
+        try { customBgVideo.stopPlayback(); } catch (Exception ignored) { }
+        customBgImage.setImageBitmap(null);
+        File f = new File(customBgPath == null ? "" : customBgPath);
+        if ("image".equals(customBgType) && f.isFile()) {
+            customBgImage.setVisibility(View.VISIBLE);
+            customBgVideo.setVisibility(View.GONE);
+            customBgDim.setVisibility(View.VISIBLE);
+            customBgDim.setAlpha(Math.max(0, Math.min(80, bgDimPct)) / 100f);
+            if (ambientView != null) ambientView.setAlpha(0.15f);
+            try {
+                Bitmap bm = decodeBackgroundBitmap(f);
+                if (bm != null) customBgImage.setImageBitmap(bm);
+                else { customBgType = "none"; customBgImage.setVisibility(View.GONE); customBgDim.setVisibility(View.GONE); if (ambientView != null) ambientView.setAlpha(1f); }
+            } catch (Exception ignored) { }
+        } else if ("video".equals(customBgType) && f.isFile()) {
+            customBgImage.setVisibility(View.GONE);
+            customBgVideo.setVisibility(View.VISIBLE);
+            customBgDim.setVisibility(View.VISIBLE);
+            customBgDim.setAlpha(Math.max(0, Math.min(80, bgDimPct)) / 100f);
+            if (ambientView != null) ambientView.setAlpha(0.15f);
+            customBgVideo.setSource(customBgPath);
+        } else {
+            customBgImage.setVisibility(View.GONE);
+            customBgVideo.setVisibility(View.GONE);
+            customBgDim.setVisibility(View.GONE);
+            if (ambientView != null) ambientView.setAlpha(1f);
+        }
+    }
+
+    private Bitmap decodeBackgroundBitmap(File f) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+        int sw = Math.max(1, getResources().getDisplayMetrics().widthPixels);
+        int sh = Math.max(1, getResources().getDisplayMetrics().heightPixels);
+        int sample = 1;
+        while (o.outWidth / sample > sw * 2 && o.outHeight / sample > sh * 2 && sample < 16) sample *= 2;
+        BitmapFactory.Options o2 = new BitmapFactory.Options();
+        o2.inSampleSize = sample;
+        return BitmapFactory.decodeFile(f.getAbsolutePath(), o2);
+    }
+
+    private static int parseIntSafe(String v) { try { return Integer.parseInt(v.trim()); } catch (Exception e) { return 0; } }
+
+    private static int gcdInt(int a, int b) { while (b != 0) { int t = a % b; a = b; b = t; } return Math.max(1, a); }
+
+    /** 根据像素宽高给出易读比例标注（9:16 竖屏 / 16:9 横屏 / 4:3 等）。 */
+    private static String ratioLabel(int w, int h) {
+        if (w <= 0 || h <= 0) return "比例未知";
+        boolean land = w >= h;
+        double r = (double) Math.max(w, h) / Math.min(w, h);
+        if (Math.abs(r - 1.0) < 0.04) return "1:1 方形";
+        if (Math.abs(r - 16.0 / 9.0) < 0.07) return land ? "16:9 横屏" : "9:16 竖屏";
+        if (Math.abs(r - 18.0 / 9.0) < 0.08) return land ? "18:9 全面屏横屏" : "9:18 全面屏竖屏";
+        if (Math.abs(r - 21.0 / 9.0) < 0.10) return land ? "21:9 宽屏" : "9:21 竖屏";
+        if (Math.abs(r - 4.0 / 3.0) < 0.07) return land ? "4:3 横屏" : "3:4 竖屏";
+        if (Math.abs(r - 3.0 / 2.0) < 0.05) return land ? "3:2 横屏" : "2:3 竖屏";
+        int g = gcdInt(w, h);
+        return (w / g) + ":" + (h / g);
+    }
+
+    private void copyUriToInternalBg(final Uri uri, final boolean video) {
+        runBg(new Runnable() {
+            @Override public void run() {
+                try {
+                    File dir = new File(getFilesDir(), "custom_bg");
+                    if (!dir.exists()) dir.mkdirs();
+                    String name = video ? ("bg_video_" + System.currentTimeMillis() + ".mp4") : ("bg_image_" + System.currentTimeMillis() + ".img");
+                    File dst = new File(dir, name);
+                    InputStream is = getContentResolver().openInputStream(uri);
+                    if (is == null) throw new IOException("无法读取所选文件");
+                    FileOutputStream os = new FileOutputStream(dst);
+                    byte[] buf = new byte[32768];
+                    long total = 0;
+                    long limit = video ? 400L * 1024 * 1024 : 40L * 1024 * 1024;
+                    int n;
+                    while ((n = is.read(buf)) > 0) {
+                        total += n;
+                        if (total > limit) { os.close(); is.close(); dst.delete(); throw new IOException("文件过大（视频限制 400MB，图片限制 40MB）"); }
+                        os.write(buf, 0, n);
+                    }
+                    os.close(); is.close();
+                    int bw = 0, bh = 0;
+                    try {
+                        if (video) {
+                            android.media.MediaMetadataRetriever mmr = new android.media.MediaMetadataRetriever();
+                            mmr.setDataSource(dst.getAbsolutePath());
+                            bw = parseIntSafe(mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+                            bh = parseIntSafe(mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+                            try { mmr.release(); } catch (Exception ignored) { }
+                        } else {
+                            BitmapFactory.Options bo = new BitmapFactory.Options();
+                            bo.inJustDecodeBounds = true;
+                            BitmapFactory.decodeFile(dst.getAbsolutePath(), bo);
+                            bw = bo.outWidth; bh = bo.outHeight;
+                        }
+                    } catch (Exception ignored) { }
+                    final int fw = bw, fh = bh;
+                    final String ratio = ratioLabel(bw, bh);
+                    String old = prefs.getString("customBgPath", "");
+                    if (!old.isEmpty() && !old.equals(dst.getAbsolutePath())) { try { new File(old).delete(); } catch (Exception ignored) { } }
+                    customBgType = video ? "video" : "image";
+                    customBgPath = dst.getAbsolutePath();
+                    prefs.edit().putString("customBgType", customBgType).putString("customBgPath", customBgPath)
+                            .putInt("customBgW", bw).putInt("customBgH", bh).apply();
+                    ui.post(new Runnable() { @Override public void run() {
+                        refreshCustomBackground();
+                        toast((video ? "已设置背景视频" : "已设置背景图片") + (fw > 0 ? " · " + fw + "×" + fh + "（" + ratio + "）" : ""));
+                        rebuildSettingsKeepOpen();
+                    } });
+                } catch (final Exception e) {
+                    ui.post(new Runnable() { @Override public void run() { toast("导入背景失败：" + (e.getMessage() == null ? "无法读取文件" : e.getMessage())); } });
+                }
+            }
+        }, null);
+    }
+
+    private void clearCustomBackground() {
+        if (customBgVideo != null) { try { customBgVideo.stopPlayback(); } catch (Exception ignored) { } }
+        String old = prefs.getString("customBgPath", "");
+        if (!old.isEmpty()) { try { new File(old).delete(); } catch (Exception ignored) { } }
+        customBgType = "none"; customBgPath = "";
+        prefs.edit().remove("customBgType").remove("customBgPath").remove("customBgW").remove("customBgH").apply();
+        refreshCustomBackground();
+        toast("已恢复默认背景");
+        rebuildSettingsKeepOpen();
+    }
+
+    private void rebuildSettingsKeepOpen() {
+        if (settingsOverlay == null) return;
+        String tab = activeTab;
+        buildUi();
+        showTab(tab);
+        openSettingsPage();
+    }
+
+    private void invalidateAllViews(View v) {
+        if (v == null) return;
+        v.invalidate();
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) invalidateAllViews(g.getChildAt(i));
+        }
+    }
+
+    private Drawable ambientGradientBg() {
+        if (!uiGradient) return null;
+        float k = 0.16f + 0.42f * Math.max(0f, Math.min(1f, gradStrength / 100f));
+        int c1 = blendColor(bgBaseColor, gradStartColor, Math.min(0.88f, k + 0.08f));
+        int c2 = blendColor(bgBaseColor, gradEndColor, k);
+        GradientDrawable.Orientation o = gradDir == 1 ? GradientDrawable.Orientation.LEFT_RIGHT
+                : gradDir == 2 ? GradientDrawable.Orientation.TL_BR : GradientDrawable.Orientation.TOP_BOTTOM;
+        GradientDrawable gd = new GradientDrawable(o, new int[]{c1, c2, bgBaseColor, bgBaseColor});
+        gd.setColors(new int[]{c1, c2, bgBaseColor, bgBaseColor}, new float[]{0f, 0.36f, 0.86f, 1f});
+        return gd;
+    }
+
     private class AmbientBackgroundView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float[][] blobs = {
@@ -1389,9 +1896,25 @@ public class MainActivity extends Activity {
         AmbientBackgroundView(Context c) { super(c); }
 
         @Override protected void onDraw(Canvas canvas) {
-            // 简约风：纯色背景，无彩色光晕
             canvas.drawColor(bgBaseColor);
+            if (!uiGradient || getWidth() <= 0 || getHeight() <= 0) return;
+            float k = 0.16f + 0.42f * Math.max(0f, Math.min(1f, gradStrength / 100f));
+            int c1 = blendColor(bgBaseColor, gradStartColor, Math.min(0.88f, k + 0.08f));
+            int c2 = blendColor(bgBaseColor, gradEndColor, k);
+            float x0 = 0, y0 = 0, x1 = 0, y1 = getHeight();
+            if (gradDir == 1) { x0 = 0; y0 = 0; x1 = getWidth(); y1 = 0; }
+            else if (gradDir == 2) { x0 = 0; y0 = 0; x1 = getWidth(); y1 = getHeight(); }
+            // 渐变只做顶部氛围，中下部柔和回到中性底色，不再整屏拉成两块颜色
+            paint.setShader(new LinearGradient(x0, y0, x1, y1,
+                    new int[]{c1, c2, bgBaseColor, bgBaseColor},
+                    new float[]{0f, 0.36f, 0.86f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+            canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
+            paint.setShader(null);
         }
+    }
+
+    private void runBg(final Runnable work, final Runnable onUi) {
+        runBg(work, onUi, null);
     }
 
     private void runBg(final Runnable work, final Runnable onUi, final Runnable onError) {
@@ -1411,6 +1934,40 @@ public class MainActivity extends Activity {
     }
 
     // ============================================================ 底部导航
+    private LinearLayout buildNavRail() {
+        navVertical = true;
+        navItems.clear(); navLabels.clear(); navIcons.clear(); navDots.clear();
+        navGlass = null;
+        LinearLayout rail = new LinearLayout(this);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setGravity(Gravity.CENTER_HORIZONTAL);
+        int railBase = dark ? 0xFF12151B : 0xFFF7F8FA;
+        GradientDrawable rb;
+        if (uiGradient) {
+            float t = dark ? 0.28f : 0.20f;
+            GradientDrawable.Orientation ro = gradDir == 1 ? GradientDrawable.Orientation.LEFT_RIGHT : GradientDrawable.Orientation.TOP_BOTTOM;
+            rb = new GradientDrawable(ro,
+                    new int[]{blendColor(railBase, gradStartColor, t), blendColor(railBase, gradEndColor, t)});
+        } else {
+            rb = new GradientDrawable();
+            rb.setColor(railBase);
+        }
+        rb.setCornerRadius(0);
+        rail.setBackground(rb);
+        rail.setElevation(dp(12));
+        int top = statusBarHeight() + dp(4);
+        int bottom = dp(6);
+        rail.setPadding(dp(4), top, dp(4), bottom);
+        rail.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.12f));
+        rail.addView(makeNavItem("home", "首页"));
+        rail.addView(makeNavItem("workshop", "工坊"));
+        rail.addView(makePlusButton());
+        rail.addView(makeNavItem("info", "信息"));
+        rail.addView(makeNavItem("mine", "我的"));
+        rail.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.12f));
+        return rail;
+    }
+
     private LinearLayout buildNav() {
         navItems.clear(); navLabels.clear(); navIcons.clear(); navDots.clear();
         LinearLayout pill = new LinearLayout(this);
@@ -1418,8 +1975,18 @@ public class MainActivity extends Activity {
         pill.setGravity(Gravity.CENTER_VERTICAL);
         navGlass = null;
         // 新 UI：固定式底部导航，图标 + 文字，激活项主题色胶囊
-        GradientDrawable navBg = new GradientDrawable();
-        navBg.setColor(dark ? 0xFF12151B : 0xFFFFFFFF);
+        int navBase = dark ? 0xFF12151B : 0xFFF7F8FA;
+        GradientDrawable navBg;
+        if (uiGradient) {
+            // 底部导航带柔和渐变，方向与背景渐变一致，避免左右颜色和页面拧着来
+            float t = dark ? 0.28f : 0.20f;
+            GradientDrawable.Orientation no = gradDir == 0 ? GradientDrawable.Orientation.TOP_BOTTOM : GradientDrawable.Orientation.LEFT_RIGHT;
+            navBg = new GradientDrawable(no,
+                    new int[]{blendColor(navBase, gradStartColor, t), blendColor(navBase, gradEndColor, t)});
+        } else {
+            navBg = new GradientDrawable();
+            navBg.setColor(navBase);
+        }
         navBg.setCornerRadius(0);
         pill.setBackground(navBg);
         pill.setElevation(dp(14));
@@ -1434,8 +2001,14 @@ public class MainActivity extends Activity {
 
     private FrameLayout makeNavItem(final String key, String label) {
         FrameLayout box = new FrameLayout(this);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(54), 1f);
-        blp.leftMargin = dp(2); blp.rightMargin = dp(2);
+        LinearLayout.LayoutParams blp;
+        if (navVertical) {
+            blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+            blp.topMargin = dp(2);
+        } else {
+            blp = new LinearLayout.LayoutParams(0, dp(54), 1f);
+            blp.leftMargin = dp(2); blp.rightMargin = dp(2);
+        }
         box.setLayoutParams(blp);
         LinearLayout inner = new LinearLayout(this);
         inner.setOrientation(LinearLayout.VERTICAL);
@@ -1472,7 +2045,13 @@ public class MainActivity extends Activity {
 
     private FrameLayout makePlusButton() {
         FrameLayout wrap = new FrameLayout(this);
-        wrap.setLayoutParams(new LinearLayout.LayoutParams(0, dp(50), 1f));
+        if (navVertical) {
+            LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+            wlp.topMargin = dp(4);
+            wrap.setLayoutParams(wlp);
+        } else {
+            wrap.setLayoutParams(new LinearLayout.LayoutParams(0, dp(50), 1f));
+        }
         TextView plus = new LTextView(this);
         plus.setText("+");
         plus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
@@ -2160,38 +2739,81 @@ public class MainActivity extends Activity {
     }
 
     private View pageHeader(String title, String sub, View rightView) {
+        if (isLandscapeUi()) {
+            LinearLayout bar = new LinearLayout(this);
+            bar.setOrientation(LinearLayout.HORIZONTAL);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            bar.setPadding(dp(20), dp(10), dp(14), dp(8));
+            View accentBar = new View(this);
+            GradientDrawable ag = new GradientDrawable();
+            ag.setColor(accent);
+            ag.setCornerRadius(dp(3));
+            accentBar.setBackground(ag);
+            LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(dp(4), dp(30));
+            al.rightMargin = dp(12);
+            bar.addView(accentBar, al);
+            TextView tv = pageTitle(title);
+            tv.setTextColor(INK);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+            tv.setTypeface(sansBlack());
+            bar.addView(tv);
+            TextView st = pageSub(sub);
+            st.setTextColor(SUB);
+            st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            st.setMaxLines(1);
+            st.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            slp.leftMargin = dp(12);
+            bar.addView(st, slp);
+            // 横屏专属页头也保留节日限定装饰（圣诞树 / 雪人 / 礼盒等）
+            if (holidayAuto && activeHoliday != null) {
+                HolidayPropsView lprops = new HolidayPropsView(this, activeHoliday.id, true, 1);
+                lprops.setClickable(false);
+                lprops.setFocusable(false);
+                lprops.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(80), dp(40));
+                dlp.rightMargin = dp(8);
+                bar.addView(lprops, dlp);
+            }
+            if (rightView != null) { styleHeaderAction(rightView); bar.addView(rightView); }
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = dp(10); blp.rightMargin = dp(12); blp.topMargin = dp(2); blp.bottomMargin = dp(0);
+            bar.setLayoutParams(blp);
+            return bar;
+        }
         FrameLayout box = new FrameLayout(this);
         box.setClipChildren(false);
         box.setClipToPadding(false);
-        box.setBackground(pressableBg(heroBottomBg(shade(accent, dark ? 0.86f : 0.96f), shade(accent, dark ? 0.44f : 0.68f), 22), 0x22FFFFFF));
+        box.setBackground(pressableBg(heroBg(accent, shade(accent, dark ? 0.48f : 0.72f), 18), 0x22FFFFFF));
 
-        // 摆件先画：位于渐变卡片之上、标题和按钮之下，不会糊在文字上
         if (holidayAuto && activeHoliday != null) {
             HolidayPropsView props = new HolidayPropsView(this, activeHoliday.id, true, 1);
             props.setClickable(false);
             props.setFocusable(false);
             props.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(86), Gravity.BOTTOM | Gravity.END);
-            dlp.leftMargin = 0; dlp.rightMargin = 0; dlp.topMargin = 0; dlp.bottomMargin = dp(2);
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), Gravity.BOTTOM | Gravity.END);
+            dlp.leftMargin = dp(4); dlp.rightMargin = dp(4); dlp.bottomMargin = dp(1);
             box.addView(props, dlp);
         }
 
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.HORIZONTAL);
         wrap.setGravity(Gravity.CENTER_VERTICAL);
-        wrap.setPadding(dp(20), dp(14), dp(16), dp(14));
+        wrap.setPadding(dp(16), dp(8), dp(10), dp(8));
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         TextView tv = pageTitle(title);
         tv.setTextColor(Color.WHITE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 29);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
         tv.setTypeface(sansBlack());
         col.addView(tv);
         TextView st = pageSub(sub);
         st.setTextColor(0xD9FFFFFF);
-        st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        st.setMaxLines(1);
+        st.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = dp(6);
+        slp.topMargin = dp(1);
         col.addView(st, slp);
         wrap.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (rightView != null) { styleHeaderAction(rightView); wrap.addView(rightView); }
@@ -2199,7 +2821,7 @@ public class MainActivity extends Activity {
         box.addView(wrap, clp2);
 
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wlp.leftMargin = 0; wlp.rightMargin = 0; wlp.topMargin = 0; wlp.bottomMargin = dp(8);
+        wlp.leftMargin = dp(12); wlp.rightMargin = dp(12); wlp.topMargin = dp(6); wlp.bottomMargin = dp(6);
         box.setLayoutParams(wlp);
         return box;
     }
@@ -2300,7 +2922,7 @@ public class MainActivity extends Activity {
         homeList.setOrientation(LinearLayout.VERTICAL);
         homeList.setClipChildren(false);
         homeList.setClipToPadding(false);
-        homeList.setPadding(0, 0, 0, dp(112) + navBarHeight());
+        homeList.setPadding(0, 0, 0, pageBottomPad(112));
         pageHome.addView(homeList, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout actions = new LinearLayout(this);
@@ -2312,15 +2934,45 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.leftMargin = dp(8);
         actions.addView(refresh, rlp);
-        LinearLayout homeTop = new LinearLayout(this);
-        homeTop.setOrientation(LinearLayout.VERTICAL);
-        homeTop.addView(pageHeader("大都会", "METROPOLIS · 玩家社区", actions));
-        homeTop.addView(makeHomeSearchBar());
-        homeTop.addView(makeAppNoticeBar());
-        if (holidayAuto && activeHoliday != null) {
-            homeTop.addView(makeHolidayMusicBar());
+        if (isLandscapeUi()) {
+            // 横屏专属首页：标题、搜索、刷新横向排布，内容区更宽更高
+            LinearLayout topRow = new LinearLayout(this);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+            topRow.setPadding(dp(22), dp(10), dp(16), dp(4));
+            LinearLayout brand = new LinearLayout(this);
+            brand.setOrientation(LinearLayout.VERTICAL);
+            TextView bt = pageTitle("大都会");
+            bt.setTextColor(INK); bt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24); bt.setTypeface(sansBlack());
+            brand.addView(bt);
+            TextView bs = pageSub("METROPOLIS · 玩家社区");
+            bs.setTextColor(SUB); bs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            brand.addView(bs);
+            topRow.addView(brand);
+            View search = makeHomeSearchBar();
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            slp.leftMargin = dp(20);
+            topRow.addView(search, slp);
+            TextView refreshTop = glassChip("刷新", false, new View.OnClickListener() {
+                @Override public void onClick(View v) { loadHome(true); }
+            });
+            LinearLayout.LayoutParams rlp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp2.leftMargin = dp(10);
+            topRow.addView(refreshTop, rlp2);
+            homeList.addView(topRow);
+            homeList.addView(makeAppNoticeBar());
+            if (holidayAuto && activeHoliday != null) homeList.addView(makeHolidayMusicBar());
+        } else {
+            LinearLayout homeTop = new LinearLayout(this);
+            homeTop.setOrientation(LinearLayout.VERTICAL);
+            homeTop.addView(pageHeader("大都会", "METROPOLIS · 玩家社区", actions));
+            homeTop.addView(makeHomeSearchBar());
+            homeTop.addView(makeAppNoticeBar());
+            if (holidayAuto && activeHoliday != null) {
+                homeTop.addView(makeHolidayMusicBar());
+            }
+            homeList.addView(homeTop);
         }
-        homeList.addView(homeTop);
         loadHome(false);
     }
 
@@ -2373,7 +3025,7 @@ public class MainActivity extends Activity {
     private View makeAppNoticeBar() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        card.setPadding(dp(14), dp(8), dp(14), dp(8));
         card.setBackground(pressable(glassBg(14)));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.leftMargin = dp(18); clp.rightMargin = dp(18); clp.topMargin = dp(2); clp.bottomMargin = dp(4);
@@ -2384,8 +3036,8 @@ public class MainActivity extends Activity {
         card.addView(t);
         TextView b = new LTextView(this);
         b.setText("都会工坊是第三方非官方工具，免费、无后台服务器、无账号。谨防任何索要账号密码、验证码、管理码或要求转账的冒充诈骗；使用风险自担。点击查看免责声明 ›");
-        b.setTextColor(SUB); b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        b.setLineSpacing(dp(2), 1.05f);
+        b.setTextColor(SUB); b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        b.setMaxLines(1); b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.topMargin = dp(3);
         card.addView(b, blp);
@@ -3400,7 +4052,7 @@ public class MainActivity extends Activity {
         TextView t = new LTextView(this);
         t.setText(c.title);
         t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f); t.setTypeface(sansBold());
-        t.setMaxLines(2); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setMinLines(2); t.setMaxLines(2); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         t.setLineSpacing(dp(1), 1.02f);
         body.addView(t);
         TextView m = new LTextView(this);
@@ -3417,7 +4069,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         flp.topMargin = dp(8);
         body.addView(foot, flp);
-        card.addView(body);
+        card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(116)));
 
         card.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { openDetail(c.id, false); }
@@ -3447,7 +4099,7 @@ public class MainActivity extends Activity {
         body.setPadding(dp(9), dp(8), dp(9), dp(9));
         TextView t = new LTextView(this);
         t.setText(c.title); t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f); t.setTypeface(sansBold());
-        t.setMaxLines(2); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setMinLines(2); t.setMaxLines(2); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         body.addView(t);
         TextView m = new LTextView(this);
         m.setText("↓ " + c.downloads + " · ♡ " + c.likes);
@@ -3456,7 +4108,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mlp.topMargin = dp(4);
         body.addView(m, mlp);
-        card.addView(body);
+        card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(74)));
         card.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { openDetail(c.id, false); } });
         bindWsLongPress(card, c);
         return card;
@@ -3486,7 +4138,7 @@ public class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         TextView t = new LTextView(this);
         t.setText(c.title); t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); t.setTypeface(sansBold());
-        t.setMaxLines(2); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setMinLines(2); t.setMaxLines(2); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         body.addView(t);
         TextView m = new LTextView(this);
         m.setText(c.meta); m.setTextColor(SUB); m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -3560,17 +4212,53 @@ public class MainActivity extends Activity {
         return GlyphDrawable.BUILDING;
     }
 
+    /** 翻页按钮：完全透明底，不遮挡背景与作品区。 */
+    private TextView makeTransparentPagerBtn(String text, View.OnClickListener l) {
+        TextView tv = new LTextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tv.setTypeface(sansMedium());
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextColor(INK);
+        tv.setPadding(dp(16), dp(8), dp(16), dp(8));
+        tv.setBackground(pressableBg(new ColorDrawable(0x00000000), dark ? 0x22FFFFFF : 0x14000000));
+        tv.setOnClickListener(l);
+        return tv;
+    }
+
     // ============================================================ 工坊浏览
     private void buildWorkshopPage() {
         pageWorkshop = new LinearLayout(this);
         pageWorkshop.setOrientation(LinearLayout.VERTICAL);
-        pageWorkshop.setPadding(0, 0, 0, dp(60) + navBarHeight());
+        pageWorkshop.setPadding(0, 0, 0, isLandscapeUi() ? dp(4) : dp(82));
+
+        // 新版：页头、搜索、筛选都放进同一个滚动区域，向上滑动时自动让出视野
+        ScrollView wsOuter = new ScrollView(this);
+        wsOuter.setVerticalScrollBarEnabled(false);
+        wsOuter.setClipToPadding(false);
+        wsOuter.setClipChildren(true);
+        LinearLayout wsContent = new LinearLayout(this);
+        wsContent.setOrientation(LinearLayout.VERTICAL);
+        wsOuter.addView(wsContent, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        wsScrollView = wsOuter;
+        pageWorkshop.addView(wsOuter, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView refreshBtn = iconButton("↻", new View.OnClickListener() {
             @Override public void onClick(View v) { loadWorkshop(wsPage); }
         });
         refreshBtn.setContentDescription("刷新");
-        pageWorkshop.addView(pageHeader("创意工坊", "发现玩家作品 · 建筑 / 道路 / 路网模板", refreshBtn));
+        // 工坊页直接提供「修改作品」入口：输入管理码后修改自己已发布的作品
+        LinearLayout wsActions = new LinearLayout(this);
+        wsActions.setOrientation(LinearLayout.HORIZONTAL);
+        wsActions.setGravity(Gravity.CENTER_VERTICAL);
+        TextView editMineBtn = new LTextView(this);
+        editMineBtn.setText("修改作品");
+        editMineBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openEditWorkDialog(); }
+        });
+        wsActions.addView(editMineBtn);
+        wsActions.addView(refreshBtn);
+        wsContent.addView(pageHeader("创意工坊", "发现玩家作品 · 建筑 / 道路 / 路网模板", wsActions));
 
         // 一体化搜索栏：左侧放大镜 + 透明输入框 + 内嵌搜索按钮
         LinearLayout searchBox = new LinearLayout(this);
@@ -3578,8 +4266,9 @@ public class MainActivity extends Activity {
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
         searchBox.setPadding(dp(14), dp(2), dp(4), dp(2));
         searchBox.setBackground(pressable(glassBg(24)));
-        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
-        sblp.leftMargin = dp(16); sblp.rightMargin = dp(16); sblp.topMargin = dp(6);
+        final boolean wsLand = isLandscapeUi();
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wsLand ? dp(44) : dp(56));
+        sblp.leftMargin = dp(16); sblp.rightMargin = dp(16); sblp.topMargin = wsLand ? dp(2) : dp(6);
         searchBox.setLayoutParams(sblp);
         TextView lens = new LTextView(this);
         lens.setText("⌕");
@@ -3620,59 +4309,66 @@ public class MainActivity extends Activity {
         searchBtn.setBackground(pressable(accentPill(18)));
         searchBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { wsDoSearch.run(); } });
         searchBox.addView(searchBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        pageWorkshop.addView(searchBox);
+        wsContent.addView(searchBox);
 
         // 分类筛选：紧凑填充式胶囊
         HorizontalScrollView hs1 = new HorizontalScrollView(this);
         hs1.setHorizontalScrollBarEnabled(false);
         wsTypeChips = new LinearLayout(this);
         wsTypeChips.setOrientation(LinearLayout.HORIZONTAL);
-        wsTypeChips.setPadding(dp(16), dp(10), dp(16), dp(0));
+        wsTypeChips.setPadding(dp(16), wsLand ? dp(5) : dp(10), dp(10), dp(0));
         hs1.addView(wsTypeChips);
-        pageWorkshop.addView(hs1);
 
         // 排序筛选
         HorizontalScrollView hs2 = new HorizontalScrollView(this);
         hs2.setHorizontalScrollBarEnabled(false);
         wsSortChips = new LinearLayout(this);
         wsSortChips.setOrientation(LinearLayout.HORIZONTAL);
-        wsSortChips.setPadding(dp(16), dp(8), dp(16), dp(0));
+        wsSortChips.setPadding(wsLand ? dp(6) : dp(16), wsLand ? dp(5) : dp(8), dp(16), dp(0));
         hs2.addView(wsSortChips);
-        pageWorkshop.addView(hs2);
+
+        if (wsLand) {
+            LinearLayout filterRow = new LinearLayout(this);
+            filterRow.setOrientation(LinearLayout.HORIZONTAL);
+            filterRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams fl1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f);
+            LinearLayout.LayoutParams fl2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            filterRow.addView(hs1, fl1);
+            filterRow.addView(hs2, fl2);
+            wsContent.addView(filterRow);
+        } else {
+            wsContent.addView(hs1);
+            wsContent.addView(hs2);
+        }
 
         // 最近搜索
         wsHistoryHs = new HorizontalScrollView(this);
         wsHistoryHs.setHorizontalScrollBarEnabled(false);
         wsHistoryHs.setVisibility(View.GONE);
-        pageWorkshop.addView(wsHistoryHs);
+        wsContent.addView(wsHistoryHs);
 
         wsStatus = new LTextView(this);
         wsStatus.setTextColor(SUB);
         wsStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        wsStatus.setPadding(dp(20), dp(12), dp(20), dp(2));
-        pageWorkshop.addView(wsStatus);
+        wsStatus.setPadding(dp(20), wsLand ? dp(5) : dp(12), dp(20), dp(2));
+        wsContent.addView(wsStatus);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setClipToPadding(false);
         wsGrid = new LinearLayout(this);
         wsGrid.setOrientation(LinearLayout.VERTICAL);
         wsGrid.setPadding(dp(14), dp(6), dp(14), dp(18));
-        scroll.addView(wsGrid, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        wsScrollView = scroll;
-        pageWorkshop.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        wsContent.addView(wsGrid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 分页
         LinearLayout pager = new LinearLayout(this);
         pager.setOrientation(LinearLayout.HORIZONTAL);
         pager.setGravity(Gravity.CENTER_VERTICAL);
-        pager.setPadding(dp(14), dp(6), dp(14), dp(6));
-        pager.setBackground(glassBg(18));
-        pager.setElevation(dp(2));
-        TextView prev = filterChip("‹ 上一页", false, new View.OnClickListener() {
+        pager.setPadding(dp(10), wsLand ? dp(4) : dp(6), dp(10), wsLand ? dp(4) : dp(6));
+        pager.setBackground(glassBg(14));
+        pager.setElevation(0f);
+        TextView prev = makeTransparentPagerBtn("‹ 上一页", new View.OnClickListener() {
             @Override public void onClick(View v) { if (wsPage > 1) loadWorkshop(wsPage - 1); }
         });
-        TextView next = filterChip("下一页 ›", false, new View.OnClickListener() {
+        TextView next = makeTransparentPagerBtn("下一页 ›", new View.OnClickListener() {
             @Override public void onClick(View v) { if (wsPage < wsMaxPage) loadWorkshop(wsPage + 1); }
         });
         wsPageInfo = new LTextView(this);
@@ -3685,8 +4381,9 @@ public class MainActivity extends Activity {
         pager.addView(wsPageInfo, pilp);
         pager.addView(next);
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.leftMargin = dp(14); plp.rightMargin = dp(14); plp.topMargin = dp(4); plp.bottomMargin = dp(2);
-        pageWorkshop.addView(pager, plp);
+        plp.leftMargin = dp(14); plp.rightMargin = dp(14); plp.topMargin = dp(2); plp.bottomMargin = dp(2);
+        if (wsLand) wsContent.addView(pager, plp);
+        else pageWorkshop.addView(pager, plp);
 
         renderWsChips();
     }
@@ -3874,14 +4571,15 @@ public class MainActivity extends Activity {
             return;
         }
         if (layoutPreset != 2) {
-            for (int i = 0; i < cards.size(); i += 3) {
+            final int cols = wsColumnCount();
+            for (int i = 0; i < cards.size(); i += cols) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 rlp.topMargin = dp(8);
-                for (int j = 0; j < 3; j++) {
+                for (int j = 0; j < cols; j++) {
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    if (j == 0) lp.rightMargin = dp(4); else if (j == 2) lp.leftMargin = dp(4); else { lp.leftMargin = dp(4); lp.rightMargin = dp(4); }
+                    lp.leftMargin = dp(4); lp.rightMargin = dp(4);
                     if (i + j < cards.size()) row.addView(makeWsCardCompact(cards.get(i + j)), lp);
                     else row.addView(new View(this), lp);
                 }
@@ -3918,7 +4616,7 @@ public class MainActivity extends Activity {
         pageUpload.setClipToPadding(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(0, 0, 0, dp(120) + navBarHeight());
+        col.setPadding(0, 0, 0, pageBottomPad(120));
         pageUpload.addView(col, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         col.addView(pageHeader("上传作品", "发布你的资产包 · noban.ca", null));
 
@@ -4313,6 +5011,34 @@ public class MainActivity extends Activity {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) handleExternalUri(data.getData());
             return;
         }
+        if (requestCode == REQ_BG_IMAGE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) copyUriToInternalBg(data.getData(), false);
+            return;
+        }
+        if (requestCode == REQ_BG_VIDEO) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) copyUriToInternalBg(data.getData(), true);
+            return;
+        }
+        if (requestCode == REQ_EDIT_PACK) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                editPackUri = data.getData();
+                if (editPackLabel != null) {
+                    editPackLabel.setText("资产包：已选择 " + queryName(editPackUri));
+                    editPackLabel.setTextColor(INK);
+                }
+            }
+            return;
+        }
+        if (requestCode == REQ_EDIT_SHOT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                editShotUri = data.getData();
+                if (editShotLabel != null) {
+                    editShotLabel.setText("封面：已选择 " + queryName(editShotUri));
+                    editShotLabel.setTextColor(INK);
+                }
+            }
+            return;
+        }
         if (!uploading) {
             if (requestCode == REQ_PACK && resultCode == RESULT_OK && data != null && data.getData() != null) {
                 packUri = data.getData();
@@ -4547,7 +5273,7 @@ public class MainActivity extends Activity {
         pageInfo.setClipToPadding(false);
         infoList = new LinearLayout(this);
         infoList.setOrientation(LinearLayout.VERTICAL);
-        infoList.setPadding(0, 0, 0, dp(112) + navBarHeight());
+        infoList.setPadding(0, 0, 0, pageBottomPad(112));
         pageInfo.addView(infoList, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView infoSettings = glassChip("设置", false, new View.OnClickListener() {
             @Override public void onClick(View v) { openSettingsPage(); }
@@ -4565,8 +5291,11 @@ public class MainActivity extends Activity {
         wrap.addView(makeListCard("游戏下载", "最新 v" + latestVersion + " · 安卓 / 苹果", "⬇️", new View.OnClickListener() {
             @Override public void onClick(View v) { openDownloadOverlay(); }
         }));
-        wrap.addView(makeListCard("历史版本", "旧版安装包 · 对比排查问题", "🕘", new View.OnClickListener() {
+        wrap.addView(makeListCard("游戏历史版本", "大都会旧版安装包 · 对比排查问题", "🕘", new View.OnClickListener() {
             @Override public void onClick(View v) { openVersionsDialog(); }
+        }));
+        wrap.addView(makeListCard("软件历史版本", "下载都会工坊 1.1.2 / 1.1.1 / 1.1.0 旧版安装包", "🗂️", new View.OnClickListener() {
+            @Override public void onClick(View v) { openAppVersionsDialog(); }
         }));
         wrap.addView(makeListCard("官方公告", "游戏更新日志与配图", "📢", new View.OnClickListener() {
             @Override public void onClick(View v) { showAnnouncement(); }
@@ -4607,6 +5336,33 @@ public class MainActivity extends Activity {
         wrap.addView(makeListCard("免责声明", "非官方、内容来源与责任范围", "⚠️", new View.OnClickListener() {
             @Override public void onClick(View v) { showDisclaimerDialog(); }
         }));
+        wrap.addView(makeListCard("开源许可协议", "MIT License · 源码使用与分发规则", "⚖️", new View.OnClickListener() {
+            @Override public void onClick(View v) { showAgreementDialog("开源许可协议", OPEN_SOURCE_TEXT); }
+        }));
+        wrap.addView(makeListCard("版权与内容授权", "作品归属、平台许可与侵权处理", "©️", new View.OnClickListener() {
+            @Override public void onClick(View v) { showAgreementDialog("版权与内容授权声明", COPYRIGHT_TEXT); }
+        }));
+        wrap.addView(makeListCard("第三方服务说明", "noban.ca、GitHub 与外部链接", "🧩", new View.OnClickListener() {
+            @Override public void onClick(View v) { showAgreementDialog("第三方服务说明", THIRD_PARTY_TEXT); }
+        }));
+
+        // 开源与地址
+        addSectionTitle(wrap, "开源与地址");
+        wrap.addView(makeListCard("GitHub 开源仓库", "Linxin-lx/duhui-workshop · MIT 开源", "🐙", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(GITHUB_REPO_URL); }
+        }));
+        wrap.addView(makeListCard("GitHub Releases", "源码发布版与历史版本安装包", "📦", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(GITHUB_RELEASES_URL); }
+        }));
+        wrap.addView(makeListCard("大都会官网", SITE_HOME_URL + " · 游戏与工坊官网", "🏠", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(SITE_HOME_URL); }
+        }));
+        wrap.addView(makeListCard("官网作品条款", "创意工坊投稿与授权规则", "📜", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(SITE_TERMS_URL); }
+        }));
+        wrap.addView(makeListCard("官网隐私政策", "大都会官网隐私说明", "🔐", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(SITE_PRIVACY_URL); }
+        }));
     }
 
     private void buildMinePage() {
@@ -4615,7 +5371,7 @@ public class MainActivity extends Activity {
         pageMine.setClipToPadding(false);
         mineList = new LinearLayout(this);
         mineList.setOrientation(LinearLayout.VERTICAL);
-        mineList.setPadding(0, 0, 0, dp(112) + navBarHeight());
+        mineList.setPadding(0, 0, 0, pageBottomPad(112));
         pageMine.addView(mineList, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         rebuildMine();
     }
@@ -4633,6 +5389,11 @@ public class MainActivity extends Activity {
 
         wrap.addView(makeMineHeroCard());
 
+        addSectionTitle(wrap, "作品管理");
+        wrap.addView(makeListCard("修改已发布作品", "输入管理码，更新标题、说明、资产包或封面", "✏️", new View.OnClickListener() {
+            @Override public void onClick(View v) { openEditWorkDialog(); }
+        }));
+
         addSectionTitle(wrap, "我的内容");
         wrap.addView(makeListCard("我的收藏", "已收藏 " + getFavs().length() + " 个作品与城市", "⭐", new View.OnClickListener() {
             @Override public void onClick(View v) { openFavoritesDialog(); }
@@ -4648,6 +5409,9 @@ public class MainActivity extends Activity {
         }));
         wrap.addView(makeListCard("下载管理", "查看、安装或删除已下载的安装包", "⬇️", new View.OnClickListener() {
             @Override public void onClick(View v) { openDownloadManagerDialog(); }
+        }));
+        wrap.addView(makeListCard("软件历史版本", "下载都会工坊旧版本安装包", "🕘", new View.OnClickListener() {
+            @Override public void onClick(View v) { openAppVersionsDialog(); }
         }));
         wrap.addView(makeListCard("粘贴链接打开", "识别剪贴板里的 noban.ca/p/… 链接", "🔗", new View.OnClickListener() {
             @Override public void onClick(View v) { openLinkFromClipboard(); }
@@ -4676,7 +5440,12 @@ public class MainActivity extends Activity {
         closeSettingsPage();
         final FrameLayout overlay = new FrameLayout(this);
         settingsOverlay = overlay;
-        overlay.setBackgroundColor(bgBaseColor);
+        if ("none".equals(customBgType) && uiGradient) {
+            Drawable ag = ambientGradientBg();
+            if (ag != null) overlay.setBackground(ag); else overlay.setBackgroundColor(bgBaseColor);
+        } else {
+            overlay.setBackgroundColor(withAlpha(bgBaseColor, "none".equals(customBgType) ? 0xFF : 0xE6));
+        }
         overlay.setClickable(true);
         overlay.setElevation(dp(20));
         LinearLayout col = new LinearLayout(this);
@@ -4686,7 +5455,7 @@ public class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(14), dp(6), dp(16), dp(4));
+        top.setPadding(dp(14 + contentSidePaddingDp()), dp(6), dp(16 + contentSidePaddingDp()), dp(4));
         TextView back = glassChip("‹ 返回", false, new View.OnClickListener() {
             @Override public void onClick(View v) { closeSettingsPage(); }
         });
@@ -4704,7 +5473,7 @@ public class MainActivity extends Activity {
         sv.setClipToPadding(false);
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(18), dp(4), dp(18), dp(30) + navBarHeight());
+        wrap.setPadding(dp(18 + contentSidePaddingDp()), dp(4), dp(18 + contentSidePaddingDp()), dp(24));
         sv.addView(wrap, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -4712,10 +5481,17 @@ public class MainActivity extends Activity {
         addSectionTitle(wrap, "语言与地区");
         wrap.addView(makeLanguageCard());
 
+        // 屏幕与自定义
+        addSectionTitle(wrap, "屏幕与自定义");
+        wrap.addView(makeOrientationCard());
+        wrap.addView(makeCustomBackgroundCard());
+
         // 外观
         addSectionTitle(wrap, "外观");
         wrap.addView(makeLayoutPickerCard());
         wrap.addView(makeThemePickerCard());
+        wrap.addView(makeSpecialUiGradientCard());
+        wrap.addView(makeUiScaleCard());
 
         // 通用与存储
         addSectionTitle(wrap, "通用与存储");
@@ -4767,7 +5543,36 @@ public class MainActivity extends Activity {
         g3.add(makeGridCard("免责声明", "非官方、内容来源与责任范围", new View.OnClickListener() {
             @Override public void onClick(View v) { showDisclaimerDialog(); }
         }));
+        g3.add(makeGridCard("开源许可协议", "MIT License · 源码使用与分发规则", new View.OnClickListener() {
+            @Override public void onClick(View v) { showAgreementDialog("开源许可协议", OPEN_SOURCE_TEXT); }
+        }));
+        g3.add(makeGridCard("版权与内容授权", "作品归属、平台许可与侵权处理", new View.OnClickListener() {
+            @Override public void onClick(View v) { showAgreementDialog("版权与内容授权声明", COPYRIGHT_TEXT); }
+        }));
+        g3.add(makeGridCard("第三方服务说明", "noban.ca、GitHub 与外部链接", new View.OnClickListener() {
+            @Override public void onClick(View v) { showAgreementDialog("第三方服务说明", THIRD_PARTY_TEXT); }
+        }));
         addMenuGrid(wrap, g3);
+
+        // 开源与地址
+        addSectionTitle(wrap, "开源与地址");
+        java.util.List<View> g3b = new java.util.ArrayList<View>();
+        g3b.add(makeGridCard("GitHub 开源仓库", "Linxin-lx/duhui-workshop · MIT 开源", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(GITHUB_REPO_URL); }
+        }));
+        g3b.add(makeGridCard("GitHub Releases", "源码发布版与历史版本安装包", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(GITHUB_RELEASES_URL); }
+        }));
+        g3b.add(makeGridCard("大都会官网", "noban.ca · 游戏与工坊官网", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(SITE_HOME_URL); }
+        }));
+        g3b.add(makeGridCard("官网作品条款", "创意工坊投稿与授权规则", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(SITE_TERMS_URL); }
+        }));
+        g3b.add(makeGridCard("官网隐私政策", "大都会官网隐私说明", new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalUrl(SITE_PRIVACY_URL); }
+        }));
+        addMenuGrid(wrap, g3b);
 
         // 数据
         addSectionTitle(wrap, "数据备份");
@@ -4805,8 +5610,316 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { closeSettingsPage(); showTab("info"); }
         }));
         addMenuGrid(wrap, g5);
+        collapseSettingsSections(wrap);
 
-        root.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        if (isLandscapeUi()) { olp.leftMargin = dp(78); olp.bottomMargin = navBarHeight(); }
+        olp.topMargin = statusBarHeight();
+        root.addView(overlay, olp);
+    }
+
+    /** 将设置页的 9 个小分区归并为 4 个可展开的大分类，避免一打开就是一长串内容。 */
+    private void collapseSettingsSections(LinearLayout wrap) {
+        final String[] allTitles = {"语言与地区", "屏幕与自定义", "外观", "通用与存储", "数据备份", "更新", "关于与帮助", "隐私与权限", "开源与地址"};
+        int n = wrap.getChildCount();
+        java.util.List<String> titles = new java.util.ArrayList<String>();
+        java.util.List<java.util.List<View>> blocks = new java.util.ArrayList<java.util.List<View>>();
+        java.util.List<View> cur = null;
+        for (int i = 0; i < n; i++) {
+            View v = wrap.getChildAt(i);
+            String sec = sectionRowTitle(v, allTitles);
+            if (sec != null) {
+                if (cur != null) blocks.add(cur);
+                cur = new java.util.ArrayList<View>();
+                titles.add(sec);
+            }
+            if (cur != null) cur.add(v);
+        }
+        if (cur != null) blocks.add(cur);
+        wrap.removeAllViews();
+
+        final String[][] cats = {
+                {"外观与显示", "主题色 · 特殊 UI 渐变 · 布局 · 屏幕方向 · 语言", "语言与地区", "屏幕与自定义", "外观"},
+                {"通用与数据", "缓存 · 下载安装包 · 备份与恢复", "通用与存储", "数据备份"},
+                {"更新与关于", "软件/游戏更新 · 更新日志 · 工坊指南 · FAQ", "更新", "关于与帮助"},
+                {"协议与开源", "隐私权限 · 协议条款 · GitHub 与官网", "隐私与权限", "开源与地址"}
+        };
+        for (int ci = 0; ci < cats.length; ci++) {
+            final LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(glassBg(16));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.bottomMargin = dp(12);
+            card.setLayoutParams(clp);
+
+            final LinearLayout body = new LinearLayout(this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setPadding(0, 0, 0, dp(4));
+            final TextView arrow = new LTextView(this);
+            arrow.setText("▸");
+            arrow.setTextColor(SUB);
+            arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+            arrow.setGravity(Gravity.CENTER);
+
+            LinearLayout head = new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.setPadding(dp(16), dp(14), dp(16), dp(14));
+            LinearLayout hcol = new LinearLayout(this);
+            hcol.setOrientation(LinearLayout.VERTICAL);
+            TextView ht = new LTextView(this);
+            ht.setText(cats[ci][0]);
+            ht.setTextColor(INK); ht.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f); ht.setTypeface(sansBold());
+            hcol.addView(ht);
+            TextView hs = new LTextView(this);
+            hs.setText(cats[ci][1]);
+            hs.setTextColor(SUB); hs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            hs.setMaxLines(1); hs.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams hslp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            hslp.topMargin = dp(3);
+            hcol.addView(hs, hslp);
+            head.addView(hcol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(28), dp(28));
+            alp.leftMargin = dp(8);
+            head.addView(arrow, alp);
+
+            // 把属于该分类的原有分区与卡片装入展开内容
+            for (int ti = 0; ti < titles.size(); ti++) {
+                boolean belongs = false;
+                for (int k = 2; k < cats[ci].length; k++) if (cats[ci][k].equals(titles.get(ti))) { belongs = true; break; }
+                if (!belongs) continue;
+                java.util.List<View> blk = blocks.get(ti);
+                for (int bi = 0; bi < blk.size(); bi++) {
+                    View v = blk.get(bi);
+                    android.view.ViewParent vp = v.getParent();
+                    if (vp instanceof ViewGroup) ((ViewGroup) vp).removeView(v);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.topMargin = bi == 0 ? dp(2) : (v instanceof LinearLayout && sectionRowTitle(v, allTitles) != null ? dp(8) : 0);
+                    lp.bottomMargin = (v instanceof LinearLayout && sectionRowTitle(v, allTitles) != null) ? 0 : dp(10);
+                    body.addView(v, lp);
+                }
+            }
+            boolean openFirst = ci == 0;
+            body.setVisibility(openFirst ? View.VISIBLE : View.GONE);
+            arrow.setText(openFirst ? "▾" : "▸");
+            head.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    boolean show = body.getVisibility() != View.VISIBLE;
+                    body.setVisibility(show ? View.VISIBLE : View.GONE);
+                    arrow.setText(show ? "▾" : "▸");
+                }
+            });
+            card.addView(head);
+            card.addView(body);
+            wrap.addView(card);
+        }
+    }
+
+    private String sectionRowTitle(View v, String[] allTitles) {
+        // 优先读取创建时写入的原始中文标签，避免切换繁体/英文后被翻译文案导致匹配失败
+        if (v != null && v.getTag() instanceof String) {
+            String tag = (String) v.getTag();
+            for (String t : allTitles) if (t.equals(tag)) return tag;
+        }
+        if (!(v instanceof LinearLayout)) return null;
+        LinearLayout row = (LinearLayout) v;
+        if (row.getChildCount() != 2) return null;
+        View tv = row.getChildAt(1);
+        if (!(tv instanceof TextView)) return null;
+        String txt = ((TextView) tv).getText().toString();
+        for (String t : allTitles) if (t.equals(txt)) return txt;
+        return null;
+    }
+
+    private View makeOrientationCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.setBackground(glassBg(16));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = dp(12);
+        card.setLayoutParams(clp);
+        TextView t = new LTextView(this);
+        t.setText("屏幕方向与平板适配");
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f); t.setTypeface(sansBold());
+        card.addView(t);
+        TextView sub = new LTextView(this);
+        sub.setText("竖屏与横屏可随时切换；平板和横屏大屏会自动居中内容、限制最大宽度，工坊自动扩展到 4 列。");
+        sub.setTextColor(SUB); sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        sub.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(4);
+        card.addView(sub, slp);
+        final String[] vals = {"auto", "portrait", "landscape"};
+        final String[] names = {"跟随系统", "竖屏", "横屏"};
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(12);
+        for (int i = 0; i < vals.length; i++) {
+            final String v = vals[i];
+            TextView chip = glassChip(names[i], orientationPref.equals(v), new View.OnClickListener() {
+                @Override public void onClick(View vv) {
+                    if (orientationPref.equals(v)) return;
+                    orientationPref = v;
+                    prefs.edit().putString("orientation", v).apply();
+                    applyOrientationPreference();
+                    toast("屏幕方向：" + ("auto".equals(v) ? "跟随系统" : ("portrait".equals(v) ? "竖屏" : "横屏")));
+                    rebuildSettingsKeepOpen();
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            row.addView(chip, lp);
+        }
+        card.addView(row, rlp);
+        return card;
+    }
+
+    private View makeCustomBackgroundCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.setBackground(glassBg(16));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = dp(12);
+        card.setLayoutParams(clp);
+        TextView t = new LTextView(this);
+        t.setText("自定义背景与界面透明度");
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f); t.setTypeface(sansBold());
+        card.addView(t);
+        TextView sub = new LTextView(this);
+        sub.setText("自由导入自己的图片或视频作为整个软件的背景，并调节背景遮罩和卡片不透明度；视频会静音循环播放，仅保存在本机。");
+        sub.setTextColor(SUB); sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        sub.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(4);
+        card.addView(sub, slp);
+
+        // 醒目标注推荐比例
+        TextView ratioTip = new LTextView(this);
+        ratioTip.setText("推荐图片 / 视频比例：\n· 手机竖屏：9:16（如 1080×1920）  · 手机横屏：16:9（如 1920×1080）\n· 平板横屏：4:3 / 16:10  · 其他比例也可导入，会自动居中裁切铺满");
+        ratioTip.setTextColor(INK);
+        ratioTip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        ratioTip.setLineSpacing(dp(3), 1.05f);
+        GradientDrawable rtg = new GradientDrawable();
+        rtg.setColor(withAlpha(accent, dark ? 0x2A : 0x16));
+        rtg.setCornerRadius(dp(12));
+        rtg.setStroke(dp(1f), withAlpha(accent, 0x66));
+        ratioTip.setBackground(rtg);
+        ratioTip.setPadding(dp(12), dp(9), dp(12), dp(9));
+        LinearLayout.LayoutParams rtplp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rtplp.topMargin = dp(10);
+        card.addView(ratioTip, rtplp);
+
+        int savedW = prefs.getInt("customBgW", 0), savedH = prefs.getInt("customBgH", 0);
+        String dimTxt = (savedW > 0 && savedH > 0) ? (" · " + savedW + "×" + savedH + "（" + ratioLabel(savedW, savedH) + "）") : "";
+        String curTxt = "image".equals(customBgType) ? ("当前背景：自定义图片" + dimTxt) : ("video".equals(customBgType) ? ("当前背景：自定义视频" + dimTxt) : "当前背景：默认纯色背景");
+        TextView cur = new LTextView(this);
+        cur.setText(curTxt);
+        cur.setTextColor(accent); cur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f); cur.setTypeface(sansMedium());
+        LinearLayout.LayoutParams curlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        curlp.topMargin = dp(8);
+        card.addView(cur, curlp);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brlp.topMargin = dp(10);
+        TextView pickImg = glassChip("选择背景图片", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { pickBackgroundFile(false); }
+        });
+        btnRow.addView(pickImg, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView pickVid = glassChip("选择背景视频", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { pickBackgroundFile(true); }
+        });
+        LinearLayout.LayoutParams vpl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        vpl.leftMargin = dp(8);
+        btnRow.addView(pickVid, vpl);
+        card.addView(btnRow, brlp);
+
+        TextView clear = glassChip("清除自定义背景，恢复默认纯色", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { clearCustomBackground(); }
+        });
+        clear.setTextColor(RED);
+        LinearLayout.LayoutParams clrp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clrp.topMargin = dp(8);
+        card.addView(clear, clrp);
+
+        // 背景遮罩
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams r1lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r1lp.topMargin = dp(14);
+        TextView l1 = new LTextView(this);
+        l1.setText("背景遮罩");
+        l1.setTextColor(TXT_MUTED); l1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f); l1.setTypeface(sansMedium());
+        row1.addView(l1, new LinearLayout.LayoutParams(dp(76), ViewGroup.LayoutParams.WRAP_CONTENT));
+        SeekBar sb1 = new SeekBar(this);
+        sb1.setMax(80); sb1.setProgress(Math.max(0, Math.min(80, bgDimPct)));
+        sb1.setProgressTintList(ColorStateList.valueOf(accent));
+        sb1.setThumbTintList(ColorStateList.valueOf(accent));
+        sb1.setPadding(dp(8), 0, dp(8), 0);
+        row1.addView(sb1, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView v1 = new LTextView(this);
+        v1.setText(bgDimPct + "%"); v1.setTextColor(SUB); v1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); v1.setGravity(Gravity.END);
+        row1.addView(v1, new LinearLayout.LayoutParams(dp(46), ViewGroup.LayoutParams.WRAP_CONTENT));
+        sb1.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                bgDimPct = progress;
+                v1.setText(progress + "%");
+                prefs.edit().putInt("bgDimPct", progress).apply();
+                if (customBgDim != null && customBgDim.getVisibility() == View.VISIBLE) customBgDim.setAlpha(progress / 100f);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        });
+        card.addView(row1, r1lp);
+
+        // 卡片不透明度
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r2lp.topMargin = dp(4);
+        TextView l2 = new LTextView(this);
+        l2.setText("界面不透明");
+        l2.setTextColor(TXT_MUTED); l2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f); l2.setTypeface(sansMedium());
+        row2.addView(l2, new LinearLayout.LayoutParams(dp(76), ViewGroup.LayoutParams.WRAP_CONTENT));
+        SeekBar sb2 = new SeekBar(this);
+        sb2.setMax(70); sb2.setProgress(Math.max(0, Math.min(70, uiOpacity - 30)));
+        sb2.setProgressTintList(ColorStateList.valueOf(accent));
+        sb2.setThumbTintList(ColorStateList.valueOf(accent));
+        sb2.setPadding(dp(8), 0, dp(8), 0);
+        row2.addView(sb2, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView v2 = new LTextView(this);
+        v2.setText(uiOpacity + "%"); v2.setTextColor(SUB); v2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); v2.setGravity(Gravity.END);
+        row2.addView(v2, new LinearLayout.LayoutParams(dp(46), ViewGroup.LayoutParams.WRAP_CONTENT));
+        sb2.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                uiOpacity = progress + 30;
+                v2.setText(uiOpacity + "%");
+                prefs.edit().putInt("uiOpacity", uiOpacity).apply();
+                invalidateAllViews(root);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { toast("界面不透明度：" + uiOpacity + "%"); }
+        });
+        card.addView(row2, r2lp);
+        return card;
+    }
+
+    private void pickBackgroundFile(boolean video) {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType(video ? "video/*" : "image/*");
+            String pickTitle = video ? "选择背景视频（推荐 9:16 竖屏 / 16:9 横屏）" : "选择背景图片（推荐 9:16 竖屏 / 16:9 横屏）";
+            startActivityForResult(Intent.createChooser(i, pickTitle), video ? REQ_BG_VIDEO : REQ_BG_IMAGE);
+        } catch (Exception e) { toast("无法打开文件选择器"); }
     }
 
     private View makeLanguageCard() {
@@ -4852,7 +5965,11 @@ public class MainActivity extends Activity {
     }
 
     private void persistTheme() {
-        prefs.edit().putInt("theme", themeIdx).putInt("hue", hue).putInt("sat", sat).putInt("bgIntensity", bgIntensity).putInt("darkMode", darkMode).apply();
+        prefs.edit().putInt("theme", themeIdx).putInt("hue", hue).putInt("sat", sat).putInt("bgIntensity", bgIntensity).putInt("darkMode", darkMode)
+                .putBoolean("uiGradient", uiGradient).putBoolean("gradFollow", gradFollowAccent)
+                .putInt("gradDir", gradDir).putInt("gradStrength", gradStrength)
+                .putInt("gradStartColor", gradStartColor).putInt("gradEndColor", gradEndColor)
+                .putInt("uiScale", Math.round(uiScale * 100f)).putInt("accentOverride", accentOverride).apply();
     }
 
     private Drawable softSwatch(int color, float radiusDp) {
@@ -4864,11 +5981,13 @@ public class MainActivity extends Activity {
     }
 
     private void applyThemeAndRebuild(String msg) {
+        boolean reopenSettings = settingsOverlay != null;
         applyThemeColors();
         persistTheme();
         String tab = activeTab;
         buildUi();
         showTab(tab);
+        if (reopenSettings) openSettingsPage();
         if (msg != null) toast(msg);
     }
 
@@ -5019,48 +6138,77 @@ public class MainActivity extends Activity {
         }
         card.addView(modeRow, mrlp);
 
-        // 预设
+        // 预设：迷你界面预览卡（背景 + 卡片 + 按钮），不再使用大椭圆 + 小圆点
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = dp(12);
         for (int i = 0; i < PRESET_NAMES.length; i++) {
             final int idx = i;
-            boolean selected = idx == themeIdx;
+            final boolean selected = idx == themeIdx;
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
-            item.setGravity(Gravity.CENTER);
-            item.setPadding(dp(1), dp(4), dp(1), dp(4));
-            FrameLayout ring = new FrameLayout(this);
-            ring.setPadding(dp(3), dp(3), dp(3), dp(3));
-            GradientDrawable rg = new GradientDrawable();
-            rg.setShape(GradientDrawable.OVAL);
-            rg.setColor(selected ? 0xCCFFFFFF : 0x18FFFFFF);
-            rg.setStroke(dp(1.4f), selected ? accent : 0x44FFFFFF);
-            ring.setBackground(rg);
-            View dot = new View(this);
-            GradientDrawable dg = new GradientDrawable();
-            dg.setShape(GradientDrawable.OVAL);
-            dg.setColor(hsv(PRESET_HUE[idx], PRESET_SAT[idx] + 10, 88));
-            dot.setBackground(dg);
-            ring.addView(dot, new FrameLayout.LayoutParams(dp(22), dp(22)));
-            item.addView(ring);
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            FrameLayout preview = new FrameLayout(this);
+            preview.setClipToOutline(true);
+            GradientDrawable pbg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    new int[]{hsv(PRESET_HUE[idx], PRESET_SAT[idx] + 8, 82), hsv(PRESET_HUE[idx], PRESET_SAT[idx] + 18, 52)});
+            pbg.setCornerRadius(dp(10));
+            pbg.setStroke(dp(selected ? 2f : 1f), selected ? accent : 0x33FFFFFF);
+            preview.setBackground(pbg);
+            // 迷你卡片
+            View miniCard = new View(this);
+            GradientDrawable mcg = new GradientDrawable();
+            mcg.setColor(0xCCFFFFFF);
+            mcg.setCornerRadius(dp(3));
+            preview.addView(miniCard, new FrameLayout.LayoutParams(dp(26), dp(15), Gravity.TOP | Gravity.START));
+            FrameLayout.LayoutParams mclp = (FrameLayout.LayoutParams) miniCard.getLayoutParams();
+            mclp.leftMargin = dp(6); mclp.topMargin = dp(6);
+            // 迷你按钮
+            View miniBtn = new View(this);
+            GradientDrawable mbg = new GradientDrawable();
+            mbg.setColor(hsv(PRESET_HUE[idx], PRESET_SAT[idx] + 14, 96));
+            mbg.setCornerRadius(dp(4));
+            miniBtn.setBackground(mbg);
+            FrameLayout.LayoutParams mblp = new FrameLayout.LayoutParams(dp(20), dp(6), Gravity.BOTTOM | Gravity.END);
+            mblp.rightMargin = dp(6); mblp.bottomMargin = dp(6);
+            preview.addView(miniBtn, mblp);
+            if (selected) {
+                TextView tick = new LTextView(this);
+                tick.setText("✓");
+                tick.setTextColor(Color.WHITE);
+                tick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+                tick.setTypeface(sansBold());
+                tick.setGravity(Gravity.CENTER);
+                GradientDrawable tg = new GradientDrawable();
+                tg.setShape(GradientDrawable.OVAL);
+                tg.setColor(accent);
+                tick.setBackground(tg);
+                FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.TOP | Gravity.END);
+                tlp.topMargin = dp(3); tlp.rightMargin = dp(3);
+                preview.addView(tick, tlp);
+            }
+            item.addView(preview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
             TextView nm = new LTextView(this);
             nm.setText(PRESET_NAMES[idx]);
             nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             nm.setTypeface(selected ? sansBold() : sansMedium());
             nm.setTextColor(selected ? accent : TXT_MUTED);
+            nm.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             nlp.topMargin = dp(5);
             item.addView(nm, nlp);
             item.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    hue = PRESET_HUE[idx]; sat = PRESET_SAT[idx]; themeIdx = idx;
+                    hue = PRESET_HUE[idx]; sat = PRESET_SAT[idx]; themeIdx = idx; accentOverride = 0;
+                    if (activeHoliday != null) prefs.edit().putString("holidayThemeDismissed", activeHoliday.id).apply();
                     applyThemeColors();
                     applyThemeAndRebuild("已切换：" + PRESET_NAMES[idx]);
                 }
             });
-            row.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams itlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) itlp.leftMargin = dp(5);
+            row.addView(item, itlp);
         }
         card.addView(row, rlp);
 
@@ -5093,6 +6241,297 @@ public class MainActivity extends Activity {
 
         addThemeSlider(card, "色相", 0, 359, hue, pl, hex, sw);
         addThemeSlider(card, "饱和度", 1, 80, Math.max(0, sat - 8), pl, hex, sw);
+        return card;
+    }
+
+    /** 特殊 UI：渐变外观（可开关、方向、强度、跟随主题色或自定义起止色）。 */
+    private View makeSpecialUiGradientCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(16), dp(18), dp(14));
+        card.setBackground(glassBg(16));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = dp(12);
+        card.setLayoutParams(clp);
+
+        TextView title = new LTextView(this);
+        title.setText("特殊 UI · 渐变");
+        title.setTextColor(INK); title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f); title.setTypeface(sansBold());
+        card.addView(title);
+        TextView sub = new LTextView(this);
+        sub.setText("默认简约纯色；开启后背景与卡片使用柔和渐变，可自定义颜色与方向");
+        sub.setTextColor(SUB); sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(4);
+        card.addView(sub, slp);
+
+        LinearLayout styleRow = new LinearLayout(this);
+        styleRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams styleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        styleLp.topMargin = dp(12);
+        final String[] styleNames = {"简约纯色", "特殊渐变"};
+        for (int i = 0; i < 2; i++) {
+            final boolean on = (i == 1) == uiGradient;
+            TextView chip = glassChip(styleNames[i], on, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    uiGradient = !uiGradient;
+                    if (!uiGradient && activeHoliday != null) prefs.edit().putString("holidayThemeDismissed", activeHoliday.id).apply();
+                    applyThemeAndRebuild(uiGradient ? "已开启特殊 UI 渐变" : "已恢复简约纯色");
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i == 1) lp.leftMargin = dp(8);
+            styleRow.addView(chip, lp);
+        }
+        card.addView(styleRow, styleLp);
+
+        // 渐变预设：经典主题渐变 + 当前节日限定渐变（如圣诞红绿）
+        TextView presetLabel = new LTextView(this);
+        presetLabel.setText("渐变预设");
+        presetLabel.setTextColor(TXT_MUTED); presetLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); presetLabel.setTypeface(sansMedium());
+        LinearLayout.LayoutParams plblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plblp.topMargin = dp(12);
+        card.addView(presetLabel, plblp);
+
+        java.util.List<String[]> gPresets = new java.util.ArrayList<String[]>();
+        gPresets.add(new String[]{"雾蓝渐变", "0", String.valueOf(0xFF9BB8F0), String.valueOf(0xFF5B7CC4)});
+        gPresets.add(new String[]{"暖砂渐变", "1", String.valueOf(0xFFF0D0AE), String.valueOf(0xFFC28F6E)});
+        gPresets.add(new String[]{"松石渐变", "2", String.valueOf(0xFF9DDFD5), String.valueOf(0xFF4E9A92)});
+        gPresets.add(new String[]{"藕紫渐变", "3", String.valueOf(0xFFD2C2F0), String.valueOf(0xFF8A78B8)});
+        gPresets.add(new String[]{"樱粉渐变", "4", String.valueOf(0xFFF4C3D3), String.valueOf(0xFFC27C96)});
+        gPresets.add(new String[]{"石墨渐变", "5", String.valueOf(0xFFC3CCD8), String.valueOf(0xFF606B7C)});
+        if (activeHoliday != null) {
+            boolean isXmas = "xmas".equals(activeHoliday.id) || "xmasEve".equals(activeHoliday.id);
+            int hc1 = isXmas ? (dark ? 0xFFB95C68 : 0xFFC96A72) : activeHoliday.accent(dark);
+            int hc2 = isXmas ? (dark ? 0xFF4F8F6B : 0xFF6FA98A) : HolidayTheme.secondary(activeHoliday, dark);
+            String hn = isXmas ? "圣诞红绿渐变" : activeHoliday.name + "限定渐变";
+            gPresets.add(new String[]{"★ " + hn, "holiday", String.valueOf(hc1), String.valueOf(hc2)});
+        }
+        HorizontalScrollView gHs = new HorizontalScrollView(this);
+        gHs.setHorizontalScrollBarEnabled(false);
+        LinearLayout gRow = new LinearLayout(this);
+        gRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams ghlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ghlp.topMargin = dp(6);
+        for (int gi = 0; gi < gPresets.size(); gi++) {
+            final String[] gp = gPresets.get(gi);
+            final int gc1 = Integer.parseInt(gp[2]);
+            final int gc2 = Integer.parseInt(gp[3]);
+            boolean gsel = uiGradient && !gradFollowAccent && gradStartColor == gc1 && gradEndColor == gc2;
+            LinearLayout gitem = new LinearLayout(this);
+            gitem.setOrientation(LinearLayout.VERTICAL);
+            gitem.setGravity(Gravity.CENTER_HORIZONTAL);
+            View gpv = new View(this);
+            GradientDrawable gdg = new GradientDrawable(gradDirection(gradDir), new int[]{gc1, gc2});
+            gdg.setCornerRadius(dp(10));
+            gdg.setStroke(dp(gsel ? 2.2f : 1f), gsel ? INK : 0x33FFFFFF);
+            gpv.setBackground(gdg);
+            gitem.addView(gpv, new LinearLayout.LayoutParams(dp(96), dp(46)));
+            TextView gn = new LTextView(this);
+            gn.setText(gp[0]);
+            gn.setTextColor(gsel ? accent : SUB);
+            gn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            gn.setTypeface(gsel ? sansBold() : sansMedium());
+            gn.setSingleLine(true);
+            gn.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams gnlp = new LinearLayout.LayoutParams(dp(104), ViewGroup.LayoutParams.WRAP_CONTENT);
+            gnlp.topMargin = dp(4);
+            gitem.addView(gn, gnlp);
+            gitem.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    uiGradient = true;
+                    gradFollowAccent = false;
+                    gradStartColor = gc1;
+                    gradEndColor = gc2;
+                    gradDir = 2;
+                    gradStrength = 56;
+                    accentOverride = gc1;
+                    themeIdx = -1;
+                    if (activeHoliday != null && !"holiday".equals(gp[1])) prefs.edit().putString("holidayThemeDismissed", activeHoliday.id).apply();
+                    applyThemeAndRebuild("已应用渐变：" + gp[0]);
+                }
+            });
+            LinearLayout.LayoutParams gilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (gi > 0) gilp.leftMargin = dp(8);
+            gRow.addView(gitem, gilp);
+        }
+        gHs.addView(gRow);
+        card.addView(gHs, ghlp);
+
+        // 实时预览条
+        View preview = new View(this);
+        int pc1 = uiGradient ? gradStartColor : accent;
+        int pc2 = uiGradient ? gradEndColor : shade(accent, 0.72f);
+        GradientDrawable pg = new GradientDrawable(gradDirection(gradDir), new int[]{pc1, pc2});
+        pg.setCornerRadius(dp(12));
+        pg.setStroke(dp(1f), dark ? 0x33FFFFFF : 0x22000000);
+        preview.setBackground(pg);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        plp.topMargin = dp(12);
+        card.addView(preview, plp);
+
+        // 渐变方向
+        LinearLayout dirRow = new LinearLayout(this);
+        dirRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams drlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        drlp.topMargin = dp(10);
+        final String[] dirNames = {"上→下", "左→右", "斜向"};
+        for (int i = 0; i < 3; i++) {
+            final int dv = i;
+            TextView chip = glassChip(dirNames[i], gradDir == i, new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    gradDir = dv;
+                    persistTheme();
+                    applyThemeAndRebuild("渐变方向：" + dirNames[dv]);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            dirRow.addView(chip, lp);
+        }
+        card.addView(dirRow, drlp);
+
+        // 跟随主题色 / 自定义
+        LinearLayout srcRow = new LinearLayout(this);
+        srcRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srlp.topMargin = dp(10);
+        TextView follow = glassChip("跟随主题色", gradFollowAccent, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                gradFollowAccent = true;
+                applyThemeAndRebuild("渐变跟随当前主题色");
+            }
+        });
+        TextView custom = glassChip("自定义颜色", !gradFollowAccent, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                gradFollowAccent = false;
+                applyThemeAndRebuild("已切换到自定义渐变颜色，可在下方选择起止色");
+            }
+        });
+        srcRow.addView(follow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams clp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        clp2.leftMargin = dp(8);
+        srcRow.addView(custom, clp2);
+        card.addView(srcRow, srlp);
+
+        addGradientSwatchRow(card, "起始色", true);
+        addGradientSwatchRow(card, "结束色", false);
+
+        // 强度
+        LinearLayout strRow = new LinearLayout(this);
+        strRow.setOrientation(LinearLayout.HORIZONTAL);
+        strRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams strlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        strlp.topMargin = dp(8);
+        TextView sl = new LTextView(this);
+        sl.setText("渐变强度");
+        sl.setTextColor(TXT_MUTED); sl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f); sl.setTypeface(sansMedium());
+        strRow.addView(sl, new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT));
+        final SeekBar sb = new SeekBar(this);
+        sb.setMax(100);
+        sb.setProgress(gradStrength);
+        sb.setProgressTintList(ColorStateList.valueOf(accent));
+        sb.setThumbTintList(ColorStateList.valueOf(accent));
+        final TextView val = new LTextView(this);
+        val.setText(String.valueOf(gradStrength));
+        val.setTextColor(SUB); val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        val.setGravity(Gravity.END);
+        strRow.addView(sb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        strRow.addView(val, new LinearLayout.LayoutParams(dp(36), ViewGroup.LayoutParams.WRAP_CONTENT));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                gradStrength = progress;
+                val.setText(String.valueOf(progress));
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                persistTheme();
+                applyThemeAndRebuild("渐变强度：" + gradStrength);
+            }
+        });
+        card.addView(strRow, strlp);
+        return card;
+    }
+
+    private GradientDrawable.Orientation gradDirection(int d) {
+        if (d == 1) return GradientDrawable.Orientation.LEFT_RIGHT;
+        if (d == 2) return GradientDrawable.Orientation.TL_BR;
+        return GradientDrawable.Orientation.TOP_BOTTOM;
+    }
+
+    private void addGradientSwatchRow(LinearLayout parent, final String label, final boolean isStart) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(8);
+        TextView l = new LTextView(this);
+        l.setText(label);
+        l.setTextColor(TXT_MUTED); l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); l.setTypeface(sansMedium());
+        row.addView(l, new LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT));
+        for (int i = 0; i < GRAD_COLORS.length; i++) {
+            final int c = GRAD_COLORS[i];
+            boolean sel = (isStart ? gradStartColor : gradEndColor) == c;
+            FrameLayout sw = new FrameLayout(this);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(c);
+            g.setStroke(dp(sel ? 2.4f : 1f), sel ? INK : 0x44FFFFFF);
+            sw.setBackground(g);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(24), 1f);
+            if (i > 0) lp.leftMargin = dp(4);
+            sw.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    gradFollowAccent = false;
+                    if (isStart) gradStartColor = c; else gradEndColor = c;
+                    applyThemeAndRebuild(label + "已更新");
+                }
+            });
+            row.addView(sw, lp);
+        }
+        parent.addView(row, rlp);
+    }
+
+    /** 界面比例大小：缩放整体间距、字号外的控件与卡片尺寸，横屏/竖屏立即生效。 */
+    private View makeUiScaleCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(16), dp(16), dp(16));
+        card.setBackground(glassBg(16));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = dp(12);
+        card.setLayoutParams(clp);
+        TextView t = new LTextView(this);
+        t.setText("界面比例大小");
+        t.setTextColor(INK); t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f); t.setTypeface(sansBold());
+        card.addView(t);
+        TextView sub = new LTextView(this);
+        sub.setText("调整整体控件尺寸与间距；横屏手机、平板都适用，立即生效");
+        sub.setTextColor(SUB); sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(4);
+        card.addView(sub, slp);
+        final String[] names = {"紧凑 85%", "标准 100%", "舒适 115%", "大号 130%"};
+        final int[] vals = {85, 100, 115, 130};
+        int cur = Math.round(uiScale * 100f);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(12);
+        for (int i = 0; i < vals.length; i++) {
+            final int v = vals[i];
+            boolean sel = Math.abs(cur - v) < 3;
+            TextView chip = glassChip(names[i], sel, new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    uiScale = v / 100f;
+                    applyThemeAndRebuild("界面比例：" + v + "%");
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(6);
+            row.addView(chip, lp);
+        }
+        card.addView(row, rlp);
         return card;
     }
 
@@ -5147,10 +6586,11 @@ public class MainActivity extends Activity {
     private View makeMineHeroCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(16), dp(16), dp(12));
+        boolean landMine = isLandscapeUi();
+        card.setPadding(dp(landMine ? 12 : 16), dp(landMine ? 10 : 16), dp(landMine ? 12 : 16), dp(landMine ? 8 : 12));
         card.setBackground(glassBg(22));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.bottomMargin = dp(14);
+        clp.bottomMargin = landMine ? dp(8) : dp(14);
         card.setLayoutParams(clp);
 
         LinearLayout top = new LinearLayout(this);
@@ -5166,7 +6606,8 @@ public class MainActivity extends Activity {
         ag.setShape(GradientDrawable.OVAL);
         avatar.setBackground(ag);
         avatar.setElevation(dp(1));
-        top.addView(avatar, new LinearLayout.LayoutParams(dp(50), dp(50)));
+        int avSize = landMine ? 38 : 50;
+        top.addView(avatar, new LinearLayout.LayoutParams(dp(avSize), dp(avSize)));
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.VERTICAL);
@@ -5188,7 +6629,7 @@ public class MainActivity extends Activity {
         View divider = new View(this);
         divider.setBackgroundColor(dark ? 0x18FFFFFF : 0x12000000);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
-        dlp.topMargin = dp(12); dlp.bottomMargin = dp(4);
+        dlp.topMargin = landMine ? dp(7) : dp(12); dlp.bottomMargin = landMine ? dp(2) : dp(4);
         card.addView(divider, dlp);
 
         LinearLayout stats = new LinearLayout(this);
@@ -5245,8 +6686,9 @@ public class MainActivity extends Activity {
         card.setPadding(dp(18), dp(16), dp(18), dp(16));
         card.setBackground(heroBg(accent, shade(accent, dark ? 0.46f : 0.70f), 22));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.bottomMargin = dp(16);
+        clp.bottomMargin = isLandscapeUi() ? dp(10) : dp(16);
         card.setLayoutParams(clp);
+        if (isLandscapeUi()) card.setPadding(dp(18), dp(10), dp(18), dp(10));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -5272,6 +6714,27 @@ public class MainActivity extends Activity {
         badge.setPadding(dp(11), dp(5), dp(11), dp(5));
         GradientDrawable bg = new GradientDrawable(); bg.setColor(Color.WHITE); bg.setCornerRadius(dp(14));
         badge.setBackground(bg);
+        TextView dl = heroQuickChip("⬇  游戏下载", new View.OnClickListener() {
+            @Override public void onClick(View v) { openDownloadOverlay(); }
+        });
+        TextView ch = heroQuickChip("🗒  软件更新日志", new View.OnClickListener() {
+            @Override public void onClick(View v) { showChangelogDialog(); }
+        });
+        if (isLandscapeUi()) {
+            // 横屏：标题 / 快捷按钮 / 版本号压成一行，避免横向卡片被拉得又宽又高
+            dl.setPadding(dp(12), dp(7), dp(12), dp(7));
+            ch.setPadding(dp(12), dp(7), dp(12), dp(7));
+            LinearLayout.LayoutParams c1 = new LinearLayout.LayoutParams(dp(132), ViewGroup.LayoutParams.WRAP_CONTENT);
+            LinearLayout.LayoutParams c2 = new LinearLayout.LayoutParams(dp(156), ViewGroup.LayoutParams.WRAP_CONTENT);
+            c1.leftMargin = dp(10); c2.leftMargin = dp(8);
+            row.addView(dl, c1);
+            row.addView(ch, c2);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = dp(10);
+            row.addView(badge, blp);
+            card.addView(row);
+            return card;
+        }
         row.addView(badge);
         card.addView(row);
 
@@ -5279,12 +6742,6 @@ public class MainActivity extends Activity {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         alp.topMargin = dp(14);
-        TextView dl = heroQuickChip("⬇  游戏下载", new View.OnClickListener() {
-            @Override public void onClick(View v) { openDownloadOverlay(); }
-        });
-        TextView ch = heroQuickChip("🗒  软件更新日志", new View.OnClickListener() {
-            @Override public void onClick(View v) { showChangelogDialog(); }
-        });
         LinearLayout.LayoutParams c1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         LinearLayout.LayoutParams c2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         c2.leftMargin = dp(10);
@@ -5312,23 +6769,23 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(12), dp(12), dp(12), dp(12));
-        card.setBackground(pressable(glassBg(18)));
-        card.setMinimumHeight(dp(72));
+        card.setPadding(dp(10), dp(10), dp(10), dp(10));
+        card.setBackground(pressable(glassBg(16)));
+        card.setMinimumHeight(dp(64));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(10);
+        lp.bottomMargin = dp(8);
         card.setLayoutParams(lp);
 
         TextView icon = new LTextView(this);
         icon.setText(glyph);
-        icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f);
+        icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         icon.setGravity(Gravity.CENTER);
         icon.setIncludeFontPadding(false);
         GradientDrawable ig = new GradientDrawable();
         ig.setColor(withAlpha(accent, dark ? 0x30 : 0x1C));
         ig.setCornerRadius(dp(14));
         icon.setBackground(ig);
-        card.addView(icon, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        card.addView(icon, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -5405,6 +6862,7 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setTag(title);
         View bar = new View(this);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(accent); bg.setCornerRadius(dp(2));
@@ -5483,8 +6941,14 @@ public class MainActivity extends Activity {
         detailId = id;
         curDetailTitle = ""; curDetailCity = city ? "1" : "0";
         detailOverlay = new FrameLayout(this);
-        AmbientBackgroundView bgv = new AmbientBackgroundView(this);
-        detailOverlay.addView(bgv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // 高于底部导航，避免导航栏盖住详情页底部按钮；有自定义背景时半透明保留背景氛围
+        detailOverlay.setElevation(dp(40));
+        if ("none".equals(customBgType) && uiGradient) {
+            Drawable ag2 = ambientGradientBg();
+            if (ag2 != null) detailOverlay.setBackground(ag2); else detailOverlay.setBackgroundColor(bgBaseColor);
+        } else {
+            detailOverlay.setBackgroundColor(withAlpha(bgBaseColor, "none".equals(customBgType) ? 0xFF : 0xE6));
+        }
         final LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         detailOverlay.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -5493,7 +6957,9 @@ public class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(16), dp(12) + statusBarHeight(), dp(16), dp(8));
+        int detailLeftPad = 16 + contentSidePaddingDp() + (isLandscapeUi() ? 78 : 0);
+        int detailRightPad = 16 + contentSidePaddingDp();
+        top.setPadding(dp(detailLeftPad), dp(12) + statusBarHeight(), dp(detailRightPad), dp(8));
         TextView back = glassChip("‹ 返回", false, new View.OnClickListener() {
             @Override public void onClick(View v) { closeDetail(); }
         });
@@ -5504,7 +6970,14 @@ public class MainActivity extends Activity {
         title.setTextColor(INK); title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18); title.setTypeface(sansBlack());
         title.setGravity(Gravity.CENTER);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        // 右侧收藏按钮
+        // 右侧：管理当前作品（管理码验证）+ 收藏
+        TextView manageChip = glassChip("管理", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { openEditWorkDialog(id); }
+        });
+        manageChip.setPadding(dp(12), dp(9), dp(12), dp(9));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.rightMargin = dp(6);
+        top.addView(manageChip, mlp);
         favChip = glassChip("收藏", false, new View.OnClickListener() {
             @Override public void onClick(View v) { toggleFav(detailId, curDetailTitle, "1".equals(curDetailCity)); }
         });
@@ -5517,7 +6990,7 @@ public class MainActivity extends Activity {
         scroll.setClipToPadding(false);
         final LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), dp(4), dp(16), dp(28));
+        content.setPadding(dp(detailLeftPad), dp(4), dp(detailRightPad), dp(28));
         scroll.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         col.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -5771,7 +7244,9 @@ public class MainActivity extends Activity {
         // 底部操作条：下载并自动导入 + 仅存 ZIP
         if (d.downloadUrl != null) {
             FrameLayout bottomWrap = new FrameLayout(this);
-            bottomWrap.setPadding(dp(16), dp(0), dp(16), dp(14) + navBarHeight());
+            int bLeft = 16 + contentSidePaddingDp() + (isLandscapeUi() ? 78 : 0);
+            int bRight = 16 + contentSidePaddingDp();
+            bottomWrap.setPadding(dp(bLeft), dp(0), dp(bRight), dp(14) + navBarHeight());
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -6589,6 +8064,591 @@ public class MainActivity extends Activity {
     }
 
     // ---------------- 历史版本列表（官方 /versions） ----------------
+    // ============================================================ 软件历史版本
+    private void openAppVersionsDialog() {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(glassBg(18));
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new LTextView(this);
+        title.setText("都会工坊历史版本");
+        title.setTextColor(INK); title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20); title.setTypeface(sansBlack());
+        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(glassChip("关闭", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        }));
+        box.addView(top);
+        TextView tip = new LTextView(this);
+        tip.setText("这里可以下载都会工坊旧版本安装包。旧版本仅供排查问题或对比界面使用；安装旧版前可能需要先卸载当前新版（安卓系统会阻止版本降级）。安装完成后安装包会自动删除。");
+        tip.setTextColor(SUB); tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tip.setLineSpacing(dp(2), 1.05f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(8);
+        box.addView(tip, tlp);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, dp(10), 0, dp(4));
+        sv.addView(list, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final String[][] vers = {
+                { "1.1.3", "当前版本", "", "自定义背景 / 横屏 / 平板适配 · 正在使用" },
+                { "1.1.2", "历史版本", "https://aka.doubaocdn.com/s/8O5B7cDQyg", "上一版安装包 · 约 310 KB" },
+                { "1.1.1", "历史版本", "https://aka.doubaocdn.com/s/jOzsD5uNXu", "旧版安装包 · 约 245 KB" },
+                { "1.1.0", "历史版本", "https://aka.doubaocdn.com/s/9qSkhCcKBh", "早期安装包 · 约 237 KB" }
+        };
+        for (int i = 0; i < vers.length; i++) {
+            final String ver = vers[i][0];
+            final String url = vers[i][2];
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(14), dp(12), dp(14), dp(12));
+            card.setBackground(glassBg(16));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.bottomMargin = dp(10);
+            list.addView(card, clp);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            TextView tv = new LTextView(this);
+            tv.setText("都会工坊 v" + ver + " · " + vers[i][1]);
+            tv.setTextColor(INK); tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f); tv.setTypeface(sansBold());
+            texts.addView(tv);
+            TextView sub = new LTextView(this);
+            sub.setText(vers[i][3]);
+            sub.setTextColor(SUB); sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(2);
+            texts.addView(sub, slp);
+            row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (url.isEmpty()) {
+                TextView cur = glassChip("当前版本", false, null);
+                cur.setTextColor(SUB);
+                row.addView(cur);
+            } else {
+                TextView dl = glassChip("下载", true, new View.OnClickListener() {
+                    @Override public void onClick(View v) { dlg.dismiss(); downloadAppVersion(ver, url); }
+                });
+                row.addView(dl);
+            }
+            card.addView(row);
+        }
+        LinearLayout.LayoutParams slp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        slp2.topMargin = dp(4);
+        box.addView(sv, slp2);
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) dw.setBackgroundDrawable(new ColorDrawable(0));
+        dlg.show();
+        Window w2 = dlg.getWindow();
+        if (w2 != null) {
+            WindowManager.LayoutParams lp = w2.getAttributes();
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+            lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.62f);
+            w2.setAttributes(lp);
+        }
+    }
+
+    private void downloadAppVersion(final String ver, final String url) {
+        ensureInstallConsent("都会工坊 v" + ver + " 历史版本安装包", new Runnable() {
+            @Override public void run() {
+                try {
+                    String fn = "workshop_history_" + ver + "_" + System.currentTimeMillis() + ".apk";
+                    File out = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fn);
+                    DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                    req.setTitle("都会工坊 v" + ver + " 历史版本");
+                    req.setDescription("都会工坊历史版本安装包");
+                    req.setMimeType("application/vnd.android.package-archive");
+                    req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                    req.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, fn);
+                    DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                    long id = dm.enqueue(req);
+                    prefs.edit().putLong("appDlId", id).putString("appApkPath", out.getAbsolutePath()).apply();
+                    toast("已开始下载 v" + ver + "，完成后请到「我的 → 下载管理」安装");
+                } catch (Exception e) {
+                    toast("开始下载失败：" + e.getMessage());
+                }
+            }
+        });
+    }
+
+    // ============================================================ 修改已发布作品（管理码）
+    private void openEditWorkDialog() { openEditWorkDialog(null); }
+
+    private void openEditWorkDialog(String prefillId) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(16));
+        box.setBackground(glassBg(18));
+        TextView title = new LTextView(this);
+        title.setText("修改已发布作品");
+        title.setTextColor(INK); title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20); title.setTypeface(sansBlack());
+        box.addView(title);
+        TextView tip = new LTextView(this);
+        tip.setText("与官网一致：先输入作品链接或编号，再填写发布时设置的管理码。验证通过后即可修改标题、说明，并可选更换资产包或封面。管理码仅用于本次验证，不会保存在本机。");
+        tip.setTextColor(SUB); tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tip.setLineSpacing(dp(2), 1.05f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(8);
+        box.addView(tip, tlp);
+
+        TextView l1 = new LTextView(this);
+        l1.setText("作品链接或编号"); l1.setTextColor(INK); l1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); l1.setTypeface(sansMedium());
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); lp1.topMargin = dp(14);
+        box.addView(l1, lp1);
+        final LEditText etId = new LEditText(this);
+        etId.setHint("例如 1771 或 https://noban.ca/p/1771");
+        if (prefillId != null && !prefillId.isEmpty()) etId.setText(prefillId);
+        etId.setHintTextColor(TXT_HINT); etId.setTextColor(INK); etId.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        etId.setSingleLine(true); etId.setPadding(dp(12), dp(11), dp(12), dp(11));
+        etId.setBackground(glassBg(12));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); ilp.topMargin = dp(6);
+        box.addView(etId, ilp);
+
+        TextView l2 = new LTextView(this);
+        l2.setText("管理码"); l2.setTextColor(INK); l2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); l2.setTypeface(sansMedium());
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); lp2.topMargin = dp(12);
+        box.addView(l2, lp2);
+        final LEditText etKey = new LEditText(this);
+        etKey.setHint("发布作品时设置的管理码（6-20 位）");
+        etKey.setHintTextColor(TXT_HINT); etKey.setTextColor(INK); etKey.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        etKey.setSingleLine(true); etKey.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        etKey.setPadding(dp(12), dp(11), dp(12), dp(11));
+        etKey.setBackground(glassBg(12));
+        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); klp.topMargin = dp(6);
+        box.addView(etKey, klp);
+
+        final TextView status = new LTextView(this);
+        status.setTextColor(SUB); status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        status.setLineSpacing(dp(2), 1.05f);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); stlp.topMargin = dp(8);
+        box.addView(status, stlp);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(12);
+        TextView cancel = glassChip("取消", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        });
+        btns.addView(cancel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView verify = new LTextView(this);
+        verify.setText("验证管理码");
+        verify.setTextColor(Color.WHITE); verify.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f); verify.setTypeface(sansBold());
+        verify.setGravity(Gravity.CENTER); verify.setPadding(dp(10), dp(12), dp(10), dp(12));
+        verify.setBackground(pressable(accentPill(16)));
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f);
+        vlp.leftMargin = dp(10);
+        btns.addView(verify, vlp);
+        box.addView(btns, blp);
+        verify.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String raw = etId.getText().toString().trim();
+                final String key = etKey.getText().toString().trim();
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)").matcher(raw);
+                if (!m.find()) { status.setTextColor(RED); status.setText("请输入正确的作品链接或数字编号"); return; }
+                if (key.isEmpty()) { status.setTextColor(RED); status.setText("请输入管理码"); return; }
+                final String pid = m.group(1);
+                status.setTextColor(SUB); status.setText("正在验证管理码，请稍候…");
+                verify.setEnabled(false);
+                final String[] out = new String[4];
+                final String[] err = new String[1];
+                runBg(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Net.Resp page = Net.get(Net.BASE + "/p/" + pid);
+                            if (page == null || page.code >= 400) throw new IOException("作品不存在或已下架");
+                            String csrf = extractCsrf(page.body);
+                            if (csrf.isEmpty()) throw new IOException("无法获取作品校验会话，请重试");
+                            Map<String, String> f = new LinkedHashMap<String, String>();
+                            f.put("csrf", csrf);
+                            f.put("key", key);
+                            Net.Resp kr = Net.postForm(Net.BASE + "/w/" + pid + "/key", f);
+                            if (kr == null || kr.code >= 400 || (kr.body != null && (kr.body.contains("管理码错误") || kr.body.contains("页面已过期")))) {
+                                throw new IOException("管理码错误，请检查后重试");
+                            }
+                            String html = kr.body == null ? "" : kr.body;
+                            if (extractWorkTitle(html).isEmpty()) {
+                                try { html = Net.getText(Net.BASE + "/p/" + pid); } catch (Exception ignored) { }
+                            }
+                            out[0] = extractWorkTitle(html);
+                            out[1] = extractWorkBody(html);
+                            out[2] = extractWorkKind(html);
+                            out[3] = pid;
+                        } catch (Exception e) {
+                            err[0] = e.getMessage() == null ? "验证失败" : e.getMessage();
+                        }
+                    }
+                }, new Runnable() {
+                    @Override public void run() {
+                        if (err[0] != null || out[3] == null) {
+                            verify.setEnabled(true);
+                            status.setTextColor(RED);
+                            status.setText("验证失败：" + (err[0] == null ? "请重试" : err[0]));
+                            return;
+                        }
+                        dlg.dismiss();
+                        editWorkId = out[3];
+                        editWorkKey = key;
+                        showEditWorkForm(out[0], out[1], out[2]);
+                    }
+                });
+            }
+        });
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) dw.setBackgroundDrawable(new ColorDrawable(0));
+        dlg.show();
+        Window w2 = dlg.getWindow();
+        if (w2 != null) {
+            WindowManager.LayoutParams lp = w2.getAttributes();
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            w2.setAttributes(lp);
+        }
+    }
+
+    private static String htmlUnescape(String s) {
+        if (s == null) return "";
+        return s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'")
+                .replace("&apos;", "'").replace("&nbsp;", " ").trim();
+    }
+
+    private static String extractCsrf(String html) {
+        if (html == null) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("name=\"csrf\"\\s+value=\"([^\"]+)\"").matcher(html);
+        if (m.find()) return m.group(1);
+        java.util.regex.Matcher m2 = java.util.regex.Pattern.compile("name=\"csrf\"[^>]*value=\"([^\"]+)\"").matcher(html);
+        return m2.find() ? m2.group(1) : "";
+    }
+
+    private static String extractWorkTitle(String html) {
+        if (html == null) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?is)<textarea[^>]*name=\"title\"[^>]*>(.*?)</textarea>").matcher(html);
+        if (m.find()) return htmlUnescape(m.group(1));
+        java.util.regex.Matcher mi = java.util.regex.Pattern.compile("(?is)<input[^>]*name=\"title\"[^>]*value=\"([^\"]*)\"").matcher(html);
+        if (mi.find()) return htmlUnescape(mi.group(1));
+        java.util.regex.Matcher h = java.util.regex.Pattern.compile("(?is)<h1[^>]*>(.*?)</h1>").matcher(html);
+        if (h.find()) return htmlUnescape(h.group(1).replaceAll("<[^>]+>", ""));
+        return "";
+    }
+
+    private static String extractWorkBody(String html) {
+        if (html == null) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?is)<textarea[^>]*name=\"body\"[^>]*>(.*?)</textarea>").matcher(html);
+        if (m.find()) return htmlUnescape(m.group(1));
+        return "";
+    }
+
+    private static String extractWorkKind(String html) {
+        if (html == null) return "asset";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?is)<input[^>]*name=\"kind\"[^>]*value=\"([^\"]+)\"").matcher(html);
+        if (m.find()) return m.group(1);
+        java.util.regex.Matcher m2 = java.util.regex.Pattern.compile("(?is)<input[^>]*value=\"(asset|mod)\"[^>]*name=\"kind\"").matcher(html);
+        if (m2.find()) return m2.group(1);
+        return "asset";
+    }
+
+    private void showEditWorkForm(String oldTitle, String oldBody, String kind) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(16));
+        box.setBackground(glassBg(18));
+        TextView title = new LTextView(this);
+        title.setText("修改作品 #" + editWorkId);
+        title.setTextColor(INK); title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20); title.setTypeface(sansBlack());
+        box.addView(title);
+        TextView tip = new LTextView(this);
+        tip.setText("管理码已验证，可以直接修改并保存到 noban.ca。");
+        tip.setTextColor(SUB); tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); tlp.topMargin = dp(4);
+        box.addView(tip, tlp);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(form, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        slp.topMargin = dp(8);
+        box.addView(sv, slp);
+
+        TextView l1 = new LTextView(this);
+        l1.setText("标题"); l1.setTextColor(INK); l1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); l1.setTypeface(sansMedium());
+        form.addView(l1);
+        final LEditText etTitle = new LEditText(this);
+        etTitle.setText(oldTitle == null ? "" : oldTitle);
+        etTitle.setTextColor(INK); etTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        etTitle.setHint("作品标题"); etTitle.setHintTextColor(TXT_HINT);
+        etTitle.setPadding(dp(12), dp(11), dp(12), dp(11));
+        etTitle.setBackground(glassBg(12));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); ilp.topMargin = dp(6);
+        form.addView(etTitle, ilp);
+
+        TextView l2 = new LTextView(this);
+        l2.setText("说明（留空则保持原说明）"); l2.setTextColor(INK); l2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); l2.setTypeface(sansMedium());
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); lp2.topMargin = dp(12);
+        form.addView(l2, lp2);
+        final LEditText etBody = new LEditText(this);
+        etBody.setText(oldBody == null ? "" : oldBody);
+        etBody.setTextColor(INK); etBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        etBody.setHint("作品说明"); etBody.setHintTextColor(TXT_HINT);
+        etBody.setGravity(Gravity.TOP | Gravity.START);
+        etBody.setMinLines(3); etBody.setMaxLines(8);
+        etBody.setPadding(dp(12), dp(11), dp(12), dp(11));
+        etBody.setBackground(glassBg(12));
+        LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); blp2.topMargin = dp(6);
+        form.addView(etBody, blp2);
+
+        editPackUri = null; editShotUri = null;
+        editPackLabel = new LTextView(this);
+        editPackLabel.setText("资产包：不更换（保持原资产包）");
+        editPackLabel.setTextColor(SUB); editPackLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); plp.topMargin = dp(12);
+        form.addView(editPackLabel, plp);
+        TextView pickPack = glassChip("选择新资产包（可选）", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { pickEditFile(REQ_EDIT_PACK, "选择新资产包（zip / json）", "*/*"); }
+        });
+        LinearLayout.LayoutParams pklp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT); pklp.topMargin = dp(6);
+        form.addView(pickPack, pklp);
+
+        editShotLabel = new LTextView(this);
+        editShotLabel.setText("封面：不更换（保持原封面）");
+        editShotLabel.setTextColor(SUB); editShotLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        LinearLayout.LayoutParams slp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); slp2.topMargin = dp(12);
+        form.addView(editShotLabel, slp2);
+        TextView pickShot = glassChip("选择新封面（可选）", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { pickEditFile(REQ_EDIT_SHOT, "选择新封面图片", "image/*"); }
+        });
+        LinearLayout.LayoutParams pslp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT); pslp.topMargin = dp(6);
+        form.addView(pickShot, pslp);
+
+        final TextView status = new LTextView(this);
+        status.setTextColor(SUB); status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        status.setLineSpacing(dp(2), 1.05f);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); stlp.topMargin = dp(8);
+        form.addView(status, stlp);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams btblp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btblp.topMargin = dp(10);
+        btns.addView(glassChip("取消", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView save = new LTextView(this);
+        save.setText("保存修改");
+        save.setTextColor(Color.WHITE); save.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f); save.setTypeface(sansBold());
+        save.setGravity(Gravity.CENTER); save.setPadding(dp(10), dp(12), dp(10), dp(12));
+        save.setBackground(pressable(accentPill(16)));
+        LinearLayout.LayoutParams savlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f);
+        savlp.leftMargin = dp(10);
+        btns.addView(save, savlp);
+        box.addView(btns, btblp);
+        save.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                final String nt = etTitle.getText().toString().trim();
+                final String nb = etBody.getText().toString().trim();
+                if (nt.isEmpty()) { status.setTextColor(RED); status.setText("标题不能为空"); return; }
+                final String pid = editWorkId;
+                final Uri pu = editPackUri, su = editShotUri;
+                status.setTextColor(SUB); status.setText("正在保存修改，请稍候…");
+                save.setEnabled(false);
+                final String[] err = new String[1];
+                final int[] ok = new int[1];
+                runBg(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Net.Resp page = Net.get(Net.BASE + "/p/" + pid);
+                            String csrf = extractCsrf(page == null ? "" : page.body);
+                            if (csrf.isEmpty()) throw new IOException("会话已失效，请重新验证管理码");
+                            Map<String, String> fields = new LinkedHashMap<String, String>();
+                            fields.put("csrf", csrf);
+                            fields.put("title", nt);
+                            fields.put("kind", kind == null || kind.isEmpty() ? "asset" : kind);
+                            fields.put("website", "");
+                            if (!nb.isEmpty()) fields.put("body", nb);
+                            List<Net.Part> parts = new ArrayList<Net.Part>();
+                            if (pu != null) {
+                                byte[] pb = readUri(pu, 30 * 1024 * 1024);
+                                String pn = queryName(pu);
+                                parts.add(new Net.Part("pack", pn, guessMime(pn, pu), pb));
+                            }
+                            if (su != null) {
+                                byte[] sb = readUri(su, 10 * 1024 * 1024);
+                                String sn = queryName(su);
+                                parts.add(new Net.Part("images", sn, guessMime(sn, su), sb));
+                            }
+                            Net.Resp r = Net.postMultipart(Net.BASE + "/w/" + pid + "/update", fields, parts);
+                            if (r == null) throw new IOException("服务器无响应");
+                            if (r.code >= 400 || (r.body != null && (r.body.contains("页面已过期") || r.body.contains("管理码错误") || r.body.contains("页面出错")))) {
+                                String msg = extractError(r.body == null ? "" : r.body, r.code);
+                                throw new IOException(msg == null || msg.isEmpty() ? ("HTTP " + r.code) : msg);
+                            }
+                            ok[0] = 1;
+                        } catch (Exception e) {
+                            err[0] = e.getMessage() == null ? "保存失败" : e.getMessage();
+                        }
+                    }
+                }, new Runnable() {
+                    @Override public void run() {
+                        if (ok[0] != 1) {
+                            save.setEnabled(true);
+                            status.setTextColor(RED);
+                            status.setText("保存失败：" + (err[0] == null ? "请稍后重试" : err[0]));
+                            return;
+                        }
+                        dlg.dismiss();
+                        toast("作品已修改并保存");
+                        showSimpleDialog("修改成功", "作品 #" + pid + " 已更新，稍等片刻即可在工坊看到新内容。", "好的", null);
+                    }
+                });
+            }
+        });
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) dw.setBackgroundDrawable(new ColorDrawable(0));
+        dlg.show();
+        Window w2 = dlg.getWindow();
+        if (w2 != null) {
+            WindowManager.LayoutParams lp = w2.getAttributes();
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+            lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.78f);
+            w2.setAttributes(lp);
+        }
+    }
+
+    private void pickEditFile(int reqCode, String title, String mime) {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType(mime);
+            if ("*/*".equals(mime)) i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/json", "application/octet-stream", "*/*"});
+            startActivityForResult(Intent.createChooser(i, title), reqCode);
+        } catch (Exception e) { toast("无法打开文件选择器"); }
+    }
+
+    // ============================================================ 协议与开源文本
+    private void showAgreementDialog(final String titleStr, final String text) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        box.setBackground(glassBg(18));
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new LTextView(this);
+        title.setText(titleStr);
+        title.setTextColor(INK); title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19); title.setTypeface(sansBlack());
+        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(glassChip("复制", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { copyText(titleStr, text); }
+        }));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = dp(6);
+        top.addView(glassChip("关闭", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        }), clp);
+        box.addView(top);
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        TextView body = new LTextView(this);
+        body.setText(text);
+        body.setTextColor(TXT_BODY); body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        body.setLineSpacing(dp(4), 1.08f);
+        body.setPadding(dp(2), dp(12), dp(2), dp(8));
+        sv.addView(body, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        slp.topMargin = dp(6);
+        box.addView(sv, slp);
+        dlg.setContentView(box);
+        Window dw = dlg.getWindow();
+        if (dw != null) dw.setBackgroundDrawable(new ColorDrawable(0));
+        dlg.show();
+        Window w2 = dlg.getWindow();
+        if (w2 != null) {
+            WindowManager.LayoutParams lp = w2.getAttributes();
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+            lp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.72f);
+            w2.setAttributes(lp);
+        }
+    }
+
+    private static final String GITHUB_REPO_URL = "https://github.com/Linxin-lx/duhui-workshop";
+    private static final String GITHUB_RELEASES_URL = "https://github.com/Linxin-lx/duhui-workshop/releases";
+    private static final String SITE_HOME_URL = "https://noban.ca";
+    private static final String SITE_TERMS_URL = "https://noban.ca/workshop/terms";
+    private static final String SITE_PRIVACY_URL = "https://noban.ca/privacy";
+
+    private static final String OPEN_SOURCE_TEXT = "都会工坊开源许可协议（MIT License）\n\n"
+            + "一、开源声明\n"
+            + "都会工坊（Android 客户端）源代码以 MIT License 发布，托管于 GitHub：" + GITHUB_REPO_URL + "\n"
+            + "Copyright (c) 2026 都会工坊作者\n\n"
+            + "二、MIT 许可要点\n"
+            + "1. 任何人可以免费获取、使用、复制、修改、合并、发布、分发、再许可或销售本软件副本。\n"
+            + "2. 上述权利的前提是：在所有副本或重要部分中保留版权声明与许可声明。\n"
+            + "3. 本软件按“现状”提供，不附带任何明示或默示担保，包括但不限于适销性、特定用途适用性与非侵权保证。\n"
+            + "4. 因使用本软件或与其他软件组合产生的任何索赔、损害或其他责任，作者不承担责任。\n\n"
+            + "三、分发与二次开发\n"
+            + "1. 欢迎学习、二次开发与提交 Pull Request，但不得冒充官方版本、不得删除署名与许可声明。\n"
+            + "2. 修改版应自行更换应用名、包名与签名，避免与官方版本混淆或覆盖安装冲突。\n"
+            + "3. 修改版产生的任何问题由修改者自行承担，与原作者无关。\n\n"
+            + "四、第三方开源组件\n"
+            + "本应用基于 Android 系统 API 与 Android 开源项目（Apache License 2.0）构建；应用内展示的第三方内容、游戏素材与官网数据版权归原权利人所有，不在 MIT 许可范围内。\n\n"
+            + "五、源代码与安装包\n"
+            + "GitHub 仓库： " + GITHUB_REPO_URL + "\n"
+            + "Release 发布页： " + GITHUB_RELEASES_URL + "\n"
+            + "如需获取对应版本源码，可在上述仓库查看提交记录或从「信息 → 开源与地址」进入。";
+
+    private static final String COPYRIGHT_TEXT = "作品版权与内容授权声明\n\n"
+            + "一、作品归属\n"
+            + "1. 玩家上传的资产包、模型、贴图、截图与文字作品，版权仍归上传者或原权利人所有。\n"
+            + "2. 上传即表示你确认拥有作品版权或已取得合法授权，未侵犯第三方商标、著作权、肖像权或其他权益。\n\n"
+            + "二、平台使用许可\n"
+            + "1. 你上传作品即授予 noban.ca 与都会工坊客户端在展示、下载、预览、缓存和介绍作品目的内使用该内容的非独占、免费许可。\n"
+            + "2. 你保留作品的著作权，并可通过管理码在「我的 → 修改已发布作品」或官网随时修改或下架自己的作品。\n\n"
+            + "三、禁止内容\n"
+            + "1. 禁止上传违法违规、色情低俗、暴力恐怖、侵权盗版、虚假宣传、诈骗引流或恶意代码内容。\n"
+            + "2. 禁止冒充官方或他人身份发布作品，禁止在标题、说明与截图中填写违法或侵权信息。\n\n"
+            + "四、侵权处理\n"
+            + "如你认为某作品侵犯你的合法权益，可通过官网反馈渠道或联系作者提交权属证明，我们将协助处理或下架相关内容。\n\n"
+            + "五、免责\n"
+            + "本应用不进行事先审核，不对玩家作品的合法性、安全性、完整性作出保证；下载与使用第三方作品的风险由你自行判断和承担。";
+
+    private static final String THIRD_PARTY_TEXT = "第三方服务与外部链接说明\n\n"
+            + "一、涉及的服务\n"
+            + "1. noban.ca：大都会官网、创意工坊作品展示、作品下载与页面浏览。\n"
+            + "2. GitHub：应用开源仓库、Releases 更新检查与 Issues 问题反馈。\n"
+            + "3. 下载服务/浏览器/系统安装器：用于下载历史版本安装包与安装应用。\n\n"
+            + "二、数据处理\n"
+            + "1. 访问 noban.ca 会按照其网站规则记录必要的访问日志；上传或修改作品会提交你主动填写的内容。\n"
+            + "2. 访问 GitHub 会适用 GitHub 的隐私政策与服务条款，在 Issues 提交的内容公开可见，请勿填写个人信息。\n"
+            + "3. 本应用自身不设账号系统、不做行为统计、不向第三方出售任何个人信息。\n\n"
+            + "三、外部链接\n"
+            + "应用内点击「官网」「GitHub」「Releases」等按钮会跳转到对应站点。第三方站点内容与本应用无关，请自行判断并遵守其规则。\n\n"
+            + "四、联系方式\n"
+            + "开源仓库：" + GITHUB_REPO_URL + "\n"
+            + "官网地址：" + SITE_HOME_URL + "\n"
+            + "官网作品条款：" + SITE_TERMS_URL + "\n"
+            + "官网隐私政策：" + SITE_PRIVACY_URL + "\n"
+            + "作者 QQ：3533212525";
+
     private void openVersionsDialog() {
         final Dialog dlg = new Dialog(this);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -6765,12 +8825,14 @@ public class MainActivity extends Activity {
 
     // ============================================================ 语言、备份与本地资产
     private void setAppLanguage(String code) {
+        boolean reopenSettings = settingsOverlay != null;
         prefs.edit().putString("lang", code).apply();
         String label = Lang.displayName(code);
         closeSettingsPage();
         String tab = activeTab;
         buildUi();
         showTab(tab);
+        if (reopenSettings) openSettingsPage();
         toast("界面语言：" + label);
     }
 
@@ -6781,7 +8843,7 @@ public class MainActivity extends Activity {
             root.put("format", 1);
             root.put("exportedAt", System.currentTimeMillis());
             org.json.JSONObject data = new org.json.JSONObject();
-            String[] keys = {"favs", "favGroups", "history", "wsHistory", "theme", "hue", "sat", "bgIntensity", "darkMode", "layoutPreset", "lang", "appSkippedVersion"};
+            String[] keys = {"favs", "favGroups", "history", "wsHistory", "theme", "hue", "sat", "bgIntensity", "darkMode", "layoutPreset", "lang", "appSkippedVersion", "uiGradient", "gradFollow", "gradDir", "gradStrength", "gradStartColor", "gradEndColor", "uiScale", "accentOverride"};
             for (String k : keys) {
                 if (prefs.contains(k)) {
                     Object v = prefs.getAll().get(k);
@@ -6878,8 +8940,10 @@ public class MainActivity extends Activity {
             }
         }
         // 数值/字符串类型逐项恢复
-        String[] ints = {"theme", "hue", "sat", "bgIntensity", "darkMode", "layoutPreset"};
+        String[] ints = {"theme", "hue", "sat", "bgIntensity", "darkMode", "layoutPreset", "gradDir", "gradStrength", "gradStartColor", "gradEndColor", "uiScale", "accentOverride"};
         for (String k : ints) if (data.has(k)) ed.putInt(k, data.optInt(k));
+        String[] bools = {"uiGradient", "gradFollow"};
+        for (String k : bools) if (data.has(k)) ed.putBoolean(k, data.optBoolean(k));
         String[] strs = {"favs", "favGroups", "history", "wsHistory", "lang", "appSkippedVersion"};
         for (String k : strs) if (data.has(k)) ed.putString(k, data.optString(k));
         ed.apply();
@@ -6890,6 +8954,14 @@ public class MainActivity extends Activity {
         bgIntensity = prefs.getInt("bgIntensity", 46);
         darkMode = prefs.getInt("darkMode", 0);
         layoutPreset = prefs.getInt("layoutPreset", 0);
+        uiScale = Math.max(0.75f, Math.min(1.4f, prefs.getInt("uiScale", 100) / 100f));
+        accentOverride = prefs.getInt("accentOverride", 0);
+        uiGradient = prefs.getBoolean("uiGradient", false);
+        gradFollowAccent = prefs.getBoolean("gradFollow", true);
+        gradDir = prefs.getInt("gradDir", 0);
+        gradStrength = prefs.getInt("gradStrength", 55);
+        gradStartColor = prefs.getInt("gradStartColor", 0xFF5491EB);
+        gradEndColor = prefs.getInt("gradEndColor", 0xFF243B6B);
         applyPalette(); applyThemeColors();
         closeSettingsPage();
         String tab = activeTab;
@@ -8136,7 +10208,14 @@ public class MainActivity extends Activity {
                                     if (dm == null) return;
                                     Uri u = dm.getUriForDownloadedFile(id);
                                     if (u == null) { toast("文件已被删除或无法读取"); return; }
-                                    prefs.edit().putLong("lastInstallDlId", id).apply();
+                                    String lp = uriPathOf(fLocal);
+                                    android.content.SharedPreferences.Editor ed = prefs.edit()
+                                            .putLong("lastInstallDlId", id)
+                                            .putLong("appDlId", id)
+                                            .putLong("pendingInstallAt", System.currentTimeMillis())
+                                            .putString("lastInstallPath", lp);
+                                    if (!lp.isEmpty()) ed.putString("appApkPath", lp);
+                                    ed.apply();
                                     dlg.dismiss();
                                     installApk(u);
                                 }
@@ -8514,18 +10593,49 @@ public class MainActivity extends Activity {
     }
 
     private static final String CHANGELOG_TEXT =
-            "都会工坊 1.1.2 · 软件更新日志\n\n" +
-            "【1.1.2】当前版本\n" +
-            "· 界面修整：顶部渐变头通栏贴边、仅底部圆角；设置 / 刷新改为圆形图标按钮\n" +
-            "· 底部导航去掉大块选中背景，改为图标 + 文字 + 主题色小圆点指示；卡片图片按圆角裁切，卡片描边与留白重新调整\n" +
-            "· 工坊页重做：轻量大标题页头 + 一体化搜索栏 + 填充式筛选胶囊 + 作品卡类型标签 / 收藏爱心\n" +
-            "· 首页新增快捷搜索条，可直接搜索作品 / 作者 / 类型并跳到工坊结果\n" +
-            "· 工坊新增「♡ 我的收藏」筛选；长按任意作品卡可快速收藏 / 取消收藏\n" +
-            "· 更新日志改为每版本独立专栏卡片，可单独复制某个版本\n" +
-            "· 3D 预览改为纯软件投影渲染，不再依赖 OpenGL / GLSurfaceView；超大模型自动抽稀，修复 3D 模型预览闪退\n" +
-            "· 「设置」入口同步放到「我的」和「信息」页：页面内设置卡片 + 右上角齿轮入口\n" +
-            "· 日语界面补齐全部核心词条，修复选日语后大量回退英文的问题\n" +
-            "· 修复 1.1.0-building 更新检测与安装包自动清理，版本展示统一读取实际版本号\n\n" +
+            "都会工坊 1.1.3 · 软件更新日志\n\n" +
+            "【1.1.3】当前版本\n" +
+            "· 设置页全面更新：屏幕方向、自定义背景、界面透明度、开源与协议、GitHub 地址等入口全部上线\n" +
+            "· 自定义背景：自由导入本机图片或视频作为整个软件背景，视频静音循环播放；支持调节背景遮罩\n" +
+            "· 界面不透明度：卡片背景可在 30%–100% 之间调节，配合自定义背景高度自定义界面\n" +
+            "· 横竖屏切换：设置中可选择跟随系统 / 竖屏 / 横屏；平板与横屏大屏自动居中内容并增加工坊列数（4 列）\n" +
+            "· 工坊翻页栏及上一页 / 下一页按钮完全透明，不再遮挡作品区域\n" +
+            "· 横屏专属 UI：侧边竖向导航、横向扁平页头、横屏首页独立排布、工坊 4–5 列布局\n" +
+            "· 自定义背景导入处醒目提示推荐比例，并显示已导入图片 / 视频的尺寸与实际比例\n" +
+            "· 修复作品详情页底部「一键导入游戏 / 仅存 ZIP」被底部导航遮挡的问题；详情页支持自定义背景透出\n" +
+            "· 工坊页顶部新增「修改作品」按钮，作品详情页顶部新增「管理」按钮，输入管理码即可修改自己已发布的作品\n" +
+            "· 修复主题预设被节日配色强制覆盖：雾蓝等预设现在真正全局生效\n" +
+            "· 修复工坊翻页栏下方多余大块空白，翻页栏紧贴底部导航上方\n" +
+            "· 移除满屏散落的雪花小圆点，界面更干净\n" +
+            "· 横屏工坊重新排布：页头/搜索/分类与排序合并紧凑显示，作品列表直接可见，分页并入列表底部，去掉底部多余空白\n" +
+            "· 横屏页头补上节日限定装饰摆件\n" +
+            "· 设置新增「特殊 UI · 渐变」：可开关、选择方向与强度、跟随主题色或自定义起止色，实时预览并全局生效\n" +
+            "· 重做主题预设选择器：改为迷你界面预览卡，带选中对勾，雾蓝/暖砂/松石/藕紫/樱粉/石墨效果一眼可见\n" +
+            "· 修复横屏设置页与状态栏重叠/左侧空一条的问题，设置页现在与内容区对齐并保留左侧导航\n" +
+            "· 信息页横屏主卡片压缩为单行：标题、快捷按钮与版本号并排，首屏可看到更多官方内容\n" +
+            "· 在设置里切换主题/渐变后保持停留在设置页，不再被弹回上一个页面；横屏标题栏节日摆件与设置按钮留出间距\n" +
+            "· 设置页重新归类为「外观与显示 / 通用与数据 / 更新与关于 / 协议与开源」四个可展开分类，默认展开第一项，点击标题展开或收起，不再一屏堆满\n" +
+            "· 竖屏工坊分页栏改为按底部导航实际高度动态让位：既不遮挡文字，也不再多出一大片空白\n" +
+            "· 横屏侧边栏压缩高度并重新留白，首页/工坊/+/信息/我的五个入口完整显示，不再漏掉「我的」\n" +
+            "· 我的页和信息页横屏卡片更紧凑；设置新增「界面比例大小」（85% / 100% / 115% / 130%）即时生效\n" +
+            "· 修复设置分类在切换语言后无法展开/内容消失的问题：分区识别改用原始标签，不再依赖被翻译后的文字\n" +
+            "· 切换语言后自动留在设置页，可继续修改语言或其他设置\n" +
+            "· 特殊 UI 渐变新增渐变预设：雾蓝 / 暖砂 / 松石 / 藕紫 / 樱粉 / 石墨渐变（重新调色更柔和），点击即整套切换主色与渐变\n" +
+            "· 特殊 UI 渐变浓度重新调校：色彩更通透不刺眼，渐变范围更自然；底部导航与背景同向渐变，整体更协调\n" +
+            "· 卡片恢复稳定统一的表面色，不再跟随渐变变色；底部导航与横屏侧栏恢复柔和渐变表面，与背景氛围呼应\n" +
+            "· 修复设置页顶部发白，以及工坊分页栏后面露出下一排卡片、被遮挡的问题\n" +
+            "· 工坊卡片封面对齐、标题固定两行、底部数据对齐，同一排卡片强制等高，不再一大一小\n" +
+            "· 节日期间自动默认启用该节日专属渐变主题（圣诞节为红→绿渐变）；同一节日手动切换其他主题后本次节日内尊重你的选择，下个节日会再次自动切换\n" +
+            "· 设置页新增开源许可协议、版权与内容授权、第三方服务说明与 GitHub / 官网地址入口\n" +
+            "【1.1.2】\n" +
+            "· 全界面 UI 重做：所有页面顶部改为紧凑细条页头，更矮、更不挡视野；全局卡片改为清爽扁平风格\n" +
+            "· 工坊页重构：页头、搜索栏、分类与排序筛选全部并入滚动区域，向上滑动自动让出视野\n" +
+            "· 首页提示条压成单行紧凑条，列表卡片更紧凑，同屏展示更多内容\n" +
+            "· 新增「软件历史版本」：应用内直接下载都会工坊 1.1.1、1.1.0 旧版安装包\n" +
+            "· 新增「修改已发布作品」：输入作品编号与正确管理码后，可修改标题、说明，并可选更换资产包或封面\n" +
+            "· 新增开源与协议：MIT 开源许可协议、版权与内容授权、第三方服务说明；新增 GitHub 仓库、Releases、官网与官网协议入口\n" +
+            "· 修复下载管理中点击安装后安装包不自动删除的问题，并自动清理历史残留安装包\n" +
+            "· 保留三列工坊卡片、收藏筛选、更新日志按版本独立复制等功能\n" +
             "【1.1.0】\n" +
             "· 全新界面：固定底部导航、纯色背景与卡片、统一圆角按钮，移除悬浮导航与渐变特效\n" +
             "· 独立设置页：首页右上角设置按钮进入；我的页面只保留收藏、浏览、下载等个人内容\n" +
@@ -8843,6 +10953,7 @@ public class MainActivity extends Activity {
 
     // ============================================================ 页面切换
     private void showTab(String tab) {
+        if (settingsOverlay != null) closeSettingsPage();
         activeTab = tab;
         pageHome.setVisibility("home".equals(tab) ? View.VISIBLE : View.GONE);
         pageWorkshop.setVisibility("workshop".equals(tab) ? View.VISIBLE : View.GONE);
@@ -8992,6 +11103,8 @@ public class MainActivity extends Activity {
         super.onResume();
         ui.removeCallbacks(backdropTicker);
         ui.postDelayed(backdropTicker, 120);
+        if (customBgVideo != null) customBgVideo.resumePlayback();
+        cleanupInstalledApks();
         if (modelView != null) {
             try { modelView.onResume(); } catch (Exception ignored) { }
         }
@@ -9030,6 +11143,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         ui.removeCallbacks(backdropTicker);
+        if (customBgVideo != null) customBgVideo.pausePlayback();
         HolidayMusic.stop();
         refreshHolidayMusicUi();
         if (modelView != null) {
@@ -9039,6 +11153,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (customBgVideo != null) { try { customBgVideo.stopPlayback(); } catch (Exception ignored) { } }
         if (dlReceiver != null) { try { unregisterReceiver(dlReceiver); } catch (Exception ignored) { } dlReceiver = null; }
         if (pkgReceiver != null) { try { unregisterReceiver(pkgReceiver); } catch (Exception ignored) { } pkgReceiver = null; }
         if (modelDialog != null) { try { modelDialog.dismiss(); } catch (Exception ignored) { } }

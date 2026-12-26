@@ -50,6 +50,16 @@ public class Net {
         return r.body == null ? "" : r.body;
     }
 
+    public static Resp postForm(String url, Map<String, String> fields) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : fields.entrySet()) {
+            if (sb.length() > 0) sb.append('&');
+            sb.append(java.net.URLEncoder.encode(e.getKey(), "UTF-8")).append('=')
+              .append(java.net.URLEncoder.encode(e.getValue() == null ? "" : e.getValue(), "UTF-8"));
+        }
+        return request("POST", url, "application/x-www-form-urlencoded; charset=UTF-8", sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
     public static Resp postMultipart(String url, Map<String, String> fields, List<Part> files) throws IOException {
         String boundary = "----MetropolisBoundary" + System.currentTimeMillis();
         ByteArrayOutputStream out = new ByteArrayOutputStream();

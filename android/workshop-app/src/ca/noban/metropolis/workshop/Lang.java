@@ -61,6 +61,18 @@ public final class Lang {
         EN.put("\u754c\u9762\u8bed\u8a00", "Interface Language");
         EN.put("\u8ddf\u968f\u7cfb\u7edf", "Follow System");
         EN.put("\u5916\u89c2", "Appearance");
+        EN.put("\u5916\u89c2\u4e0e\u663e\u793a", "Appearance & Display");
+        EN.put("\u901a\u7528\u4e0e\u6570\u636e", "General & Data");
+        EN.put("\u66f4\u65b0\u4e0e\u5173\u4e8e", "Updates & About");
+        EN.put("\u534f\u8bae\u4e0e\u5f00\u6e90", "Agreements & Open Source");
+        EN.put("\u754c\u9762\u6bd4\u4f8b\u5927\u5c0f", "Interface Scale");
+        EN.put("\u7d27\u51d1 85%", "Compact 85%");
+        EN.put("\u6807\u51c6 100%", "Standard 100%");
+        EN.put("\u8212\u9002 115%", "Comfortable 115%");
+        EN.put("\u5927\u53f7 130%", "Large 130%");
+        EN.put("\u4e3b\u9898\u8272 \u00b7 \u7279\u6b8a UI \u6e10\u53d8 \u00b7 \u5e03\u5c40 \u00b7 \u5c4f\u5e55\u65b9\u5411 \u00b7 \u8bed\u8a00", "Theme \u00b7 Gradient UI \u00b7 Layout \u00b7 Orientation \u00b7 Language");
+        EN.put("\u7f13\u5b58 \u00b7 \u4e0b\u8f7d\u5b89\u88c5\u5305 \u00b7 \u5907\u4efd\u4e0e\u6062\u590d", "Cache \u00b7 Downloads \u00b7 Backup & Restore");
+        EN.put("\u66f4\u65b0\u4e0e\u5173\u4e8e", "Updates & About");
         EN.put("\u901a\u7528\u4e0e\u5b58\u50a8", "General & Storage");
         EN.put("\u66f4\u65b0", "Updates");
         EN.put("\u9690\u79c1\u4e0e\u6743\u9650", "Privacy & Permissions");

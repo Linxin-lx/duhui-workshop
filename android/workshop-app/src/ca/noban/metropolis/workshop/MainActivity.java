@@ -300,7 +300,9 @@ public class MainActivity extends Activity {
                     + "· 导入改为检查通过后才申请写入权限；道路包改走系统下载目录，不需要所有文件访问权限\n"
                     + "· 授权管理新增所有文件访问状态与「刷新权限状态」；GitHub 反馈首次打开提醒不要提交个人信息\n"
                     + "· 隐私协议同步多语言、备份、崩溃日志、GitHub 与权限说明\n"
-                    + "· 修复 3D 模型预览闪退：限制超大模型、降低解析内存占用\n"
+                    +
+            "· 修复长更新日志弹窗无法滚动、按钮看不到的问题（正文区域可滚动，按钮固定在底部）\n" + "· 修复 3D 模型预览闪退：限制超大模型、降低解析内存占用\n"
+                    + "· 修复「已更新到 v1.1.0」提示弹窗过长时无法滚动、按钮被挤出屏幕的问题\n"
                     + "· 修复单文件 roads.json 下载失败；道路 / 模板类不再写入 Mods，改为保存到 下载/都会工坊/\n"
                     + "· 修复与体验优化，版本 1.1.0";
         } else if (v.startsWith("1.0.4")) {
@@ -2662,9 +2664,17 @@ public class MainActivity extends Activity {
         d.setText(body);
         d.setTextColor(TXT_BODY); d.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         d.setLineSpacing(dp(4), 1.02f);
+        ScrollView bodyScroll = new ScrollView(this);
+        bodyScroll.setVerticalScrollBarEnabled(true);
+        bodyScroll.setScrollbarFadingEnabled(false);
+        bodyScroll.addView(d, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dlp.topMargin = dp(10);
-        box.addView(d, dlp);
+        String bodyStr = body == null ? "" : body;
+        if (bodyStr.length() > 220 || bodyStr.split("\n").length > 10) {
+            dlp.height = (int) (getResources().getDisplayMetrics().heightPixels * 0.52f);
+        }
+        box.addView(bodyScroll, dlp);
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
